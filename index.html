@@ -4241,6 +4241,7 @@ function runSelfTest(opts = {}) {
   if (!boot) { testSwapRules(errors, swapPlans); testTimePerDay(errors); }
   if (typeof testExportImport === 'function') testExportImport(errors);
   if (typeof testSyncMerge === 'function') testSyncMerge(errors);
+  if (typeof testFoodParse === 'function') testFoodParse(errors);
   if (typeof testWarmCoolMigration === 'function') testWarmCoolMigration(errors);
   if (!boot && typeof testDayLimits === 'function') testDayLimits(errors);
   if (!boot) { testSport(errors, full); testTimeBudget(errors); }
@@ -4265,7 +4266,7 @@ function defaultState() {
     version: STATE_VERSION, createdAt: new Date().toISOString(), disclaimerAccepted: false,
     profile: null, equipment: deepClone(EQUIPMENT_PROFILE), plan: null,
     logs: [], active: null, body: [], checkins: [], blocks: [],
-    settings: defaultSettings(), onboardingDraft: null, dayLimits: null, prefs: { ex: {} }, food: []
+    settings: defaultSettings(), onboardingDraft: null, dayLimits: null, prefs: { ex: {} }, food: [], customFoods: []
   };
 }
 function migrate(s) {
@@ -4276,7 +4277,7 @@ function migrate(s) {
   out.equipment.plates = Object.assign(deepClone(EQUIPMENT_PROFILE.plates), eqIn.plates || {});
   out.equipment.safetyArms = false; // fest: keine Sicherungsarme vorhanden
   out.settings = Object.assign(defaultSettings(), s.settings || {});
-  ['logs', 'body', 'checkins', 'blocks', 'food'].forEach(k => { if (!Array.isArray(out[k])) out[k] = []; });
+  ['logs', 'body', 'checkins', 'blocks', 'food', 'customFoods'].forEach(k => { if (!Array.isArray(out[k])) out[k] = []; });
   if (!out.prefs || typeof out.prefs !== 'object' || !out.prefs.ex || typeof out.prefs.ex !== 'object') out.prefs = { ex: {} };
   if (out.plan && Array.isArray(out.plan.weeks) && out.plan.weeks.some(w => (w.days || []).some(d => !Array.isArray(d.cooldown)))) {
     try { const p = deepClone(out.plan); refreshWarmCool(p, out.profile, out.equipment); out.plan = p; }
@@ -4505,6 +4506,9 @@ function mergeStates(local, remote, remoteNewer) {
   const delF = new Set([...out.food, ...(b.food || [])].filter(x => x.del).map(x => x.id));
   union('food', x => x.id); out.food.forEach(x => { if (delF.has(x.id)) { x.del = true; x.items = []; } });
   out.food.sort((x, y) => String(x.at).localeCompare(String(y.at)));
+  out.customFoods = out.customFoods || [];
+  const delC = new Set([...out.customFoods, ...(b.customFoods || [])].filter(x => x.del).map(x => x.id));
+  union('customFoods', x => x.id); out.customFoods.forEach(x => { if (delC.has(x.id)) x.del = true; });
   union('logs', x => x.id); union('body', x => x.date); union('checkins', x => x.date); union('blocks', x => x.planId);
   const byDate = (x, y) => String(x.date).localeCompare(String(y.date));
   out.logs.sort(byDate); out.body.sort(byDate); out.checkins.sort(byDate);
@@ -4564,6 +4568,28 @@ function testSyncMerge(errors) {
   });
   const old = deepClone(s); delete old.food;
   try { mergeStates(fa, old, true); mergeStates(old, fa, false); } catch (e) { E('Stand ohne Essen bricht ab'); }
+  const ca = deepClone(s), cb = deepClone(s); delete cb.customFoods;
+  ca.customFoods = [{ id: 'c1', name: 'A', kcal: 1, protein: 0, carbs: 0, fat: 0, del: true }];
+  cb.customFoods = [{ id: 'c1', name: 'A', kcal: 1, protein: 0, carbs: 0, fat: 0 }, { id: 'c2', name: 'B', kcal: 1, protein: 0, carbs: 0, fat: 0 }];
+  if (mergeStates(cb, ca, true).customFoods.filter(x => !x.del).map(x => x.id).join() !== 'c2') E('Eigene Lebensmittel falsch zusammengeführt');
+  delete cb.customFoods; try { mergeStates(cb, ca, false); } catch (e) { E('Stand ohne eigene Lebensmittel bricht ab'); }
+}
+/* Selbsttest: Essen ohne KI erkennen */
+function testFoodParse(errors) {
+  const E = msg => errors.push('Essen: ' + msg);
+  const k = (t, c) => parseFoodLocal(t, c).items.reduce((a, i) => a + i.kcal, 0);
+  const names = t => parseFoodLocal(t).items.map(i => i.name).join(',');
+  if (names('Zwei Brötchen mit Käse, ein Glas Milch und eine Banane') !== 'Brötchen,Käse,Milch,Banane') E('Grundsatz nicht erkannt');
+  const r = parseFoodLocal('200g Hähnchenbrust mit 250 g Reis');
+  if (r.items[0].protein !== 46 || r.items[1].kcal !== 325) E('Grammangaben falsch');
+  if (parseFoodLocal('Magerquark 500g mit Honig').items[0].amount !== '500 g') E('nachgestellte Menge falsch');
+  if (names('ein Eis und Reis') !== 'Eis,Reis') E('Eis/Reis verwechselt');
+  if (k('drei Eier') !== 252) E('Zahlwörter falsch');
+  if (k('1,5 Liter Wasser') !== 0 || parseFoodLocal('1,5 Liter Wasser').items[0].amount !== '1,5 l') E('Liter falsch');
+  if (parseFoodLocal('Ein Apfel und Blubberzeug').unknown.join() !== 'blubberzeug') E('Unbekanntes nicht gemeldet');
+  if (k('zwei Klöße', [{ id: 'c', name: 'Klöße', kcal: 150, protein: 3, carbs: 32, fat: 1, grams: 100 }]) !== 300) E('eigenes Lebensmittel nicht genutzt');
+  if (k('zwei Klöße', [{ id: 'c', name: 'Klöße', kcal: 150, protein: 3, carbs: 32, fat: 1, grams: 100, del: true }]) === 300) E('gelöschtes eigenes Lebensmittel genutzt');
+  if (parseFoodLocal('').items.length || parseFoodLocal('hallo').items.length) E('leere Eingabe erzeugt Einträge');
 }
 /* Lokale Änderung merken und Upload einplanen (während des Trainings seltener) */
 function syncChanged() {
@@ -4897,7 +4923,7 @@ const TABS = [
   { id: 'coach', label: 'Coach', icon: 'chat' }, { id: 'profil', label: 'Profil', icon: 'user' },
   { id: 'wissen', label: 'Grundlagen', icon: 'book', hidden: true } // erreichbar über Profil und „Warum?“
 ];
-const ui = { tab: 'heute', onboarding: null, planWeek: null, progEx: null, progMuscle: 'chest', bodyMetric: 'weightKg', aiDraft: {}, foodDate: null, foodBusy: false, coachBusy: false, coachLive: '', micTarget: null, selfTest: null, selfTestRunning: false, lastTab: null };
+const ui = { tab: 'heute', onboarding: null, planWeek: null, progEx: null, progMuscle: 'chest', bodyMetric: 'weightKg', aiDraft: {}, foodUnknown: [], cfName: '', coachPromptShow: '', foodDate: null, foodBusy: false, coachBusy: false, coachLive: '', micTarget: null, selfTest: null, selfTestRunning: false, lastTab: null };
 function parseHash() { const h = (location.hash || '').replace('#', ''); return TABS.some(t => t.id === h) ? h : 'heute'; }
 function go(tab) { if (location.hash !== '#' + tab) location.hash = tab; else { ui.tab = tab; render(); } }
 function renderNav() {
@@ -7185,6 +7211,284 @@ function nutritionTargets() {
   return nutritionCalc(Object.assign({}, p, { weightKg: bodyWeight() || p.weightKg }), s);
 }
 
+/* ---------- Essen erfassen ohne KI: eingebaute Lebensmittel-Liste ----------
+   Werte je 100 g bzw. 100 ml: k kcal, p Protein, c Kohlenhydrate, f Fett.
+   pc = Gramm pro Stück, por = übliche Portion, sl = Scheibe, cup = Becher, can = Dose, gl = Glas, bt = Flasche, el = Esslöffel.
+   liq = Getränk (Mengen in ml). */
+const FOODS = [
+  // Brot & Backwaren
+  ['Brötchen', 'brötchen|semmel|semmeln|schrippe|schrippen|weckle|wecken|brötchenhälfte', 270, 9, 52, 2, { pc: 60 }],
+  ['Vollkornbrötchen', 'vollkornbrötchen|körnerbrötchen|dinkelbrötchen', 245, 9, 43, 3.5, { pc: 70 }],
+  ['Laugenbrötchen', 'laugenbrötchen|laugenstange|laugenecke', 280, 8, 55, 2.5, { pc: 70 }],
+  ['Brezel', 'brezel|brezeln|breze|brezn', 280, 8, 56, 2, { pc: 85 }],
+  ['Brot', 'brot|brote|scheibe brot|mischbrot|bauernbrot|graubrot|stulle|stullen|butterbrot', 230, 7, 45, 1.5, { sl: 45, pc: 45, por: 45 }],
+  ['Vollkornbrot', 'vollkornbrot|roggenbrot|schwarzbrot|eiweißbrot', 215, 7.5, 39, 1.8, { sl: 50, pc: 50, por: 50 }],
+  ['Toast', 'toast|toastbrot|toasts|sandwich|sandwiches', 260, 8, 48, 4, { sl: 25, pc: 25, por: 50 }],
+  ['Knäckebrot', 'knäckebrot|knäcke', 340, 10, 66, 2, { sl: 10, pc: 10, por: 20 }],
+  ['Croissant', 'croissant|croissants|hörnchen|buttercroissant', 410, 8, 45, 22, { pc: 60 }],
+  ['Wrap', 'wrap|wraps|tortilla|tortillas|fladen', 300, 8, 50, 7, { pc: 60 }],
+  ['Pfannkuchen', 'pfannkuchen|pfannekuchen|eierkuchen|pancake|pancakes|crêpe|crepe|crepes', 220, 7, 30, 8, { pc: 80 }],
+  ['Kuchen', 'kuchen|torte|käsekuchen|apfelkuchen|muffin|muffins', 340, 5, 45, 16, { pc: 100 }],
+  ['Kekse', 'keks|kekse|cookie|cookies|plätzchen', 480, 6, 66, 21, { pc: 12, por: 36 }],
+  // Getreide & Beilagen
+  ['Haferflocken', 'haferflocken|hafer|porridge|haferbrei|oats|overnight oats', 370, 13, 59, 7, { por: 60, el: 10 }],
+  ['Müsli', 'müsli|granola|knuspermüsli|schokomüsli', 380, 9, 63, 9, { por: 60, el: 10 }],
+  ['Cornflakes', 'cornflakes|frühstücksflocken|cerealien|cereals|smacks|frosties', 380, 7, 84, 1, { por: 40 }],
+  ['Reis', 'reis|basmatireis|jasminreis|vollkornreis|milchreis|risotto', 130, 2.7, 28, 0.3, { por: 200 }],
+  ['Nudeln', 'nudeln|nudel|pasta|spaghetti|penne|fusilli|makkaroni|maccaroni|tortellini|spätzle|gnocchi|tagliatelle|farfalle', 150, 5.5, 30, 0.9, { por: 250 }],
+  ['Kartoffeln', 'kartoffel|kartoffeln|pellkartoffeln|salzkartoffeln|ofenkartoffel|süßkartoffel|süßkartoffeln', 75, 2, 16, 0.1, { pc: 80, por: 250 }],
+  ['Pommes', 'pommes|fritten|pommes frites|wedges|kroketten', 290, 3.4, 36, 14, { por: 150 }],
+  ['Bratkartoffeln', 'bratkartoffeln|rösti|kartoffelpuffer|reibekuchen', 160, 2.5, 20, 8, { por: 200, pc: 70 }],
+  ['Kartoffelpüree', 'kartoffelpüree|püree|kartoffelbrei|stampf', 90, 2, 13, 3.5, { por: 200 }],
+  ['Quinoa', 'quinoa|bulgur|couscous|hirse', 120, 4.4, 21, 1.9, { por: 180 }],
+  // Fleisch, Fisch, Eier, Pflanzliches
+  ['Hähnchen', 'hähnchen|hähnchenbrust|hühnchen|huhn|hühnerbrust|chicken|hähnchenfleisch|hähnchenschenkel|chickenwings|chicken wings|hühnerfleisch|geflügel|hähnchenbrustfilet|hähnchenfilet', 110, 23, 0, 1.5, { por: 150, pc: 150 }],
+  ['Putenbrust', 'pute|putenbrust|truthahn|putenfleisch|putenschnitzel|putenfilet', 105, 24, 0, 1, { por: 150, pc: 150 }],
+  ['Hackfleisch', 'hackfleisch|hack|rinderhack|gehacktes|gemischtes hack|frikadelle|frikadellen|bulette|buletten|fleischpflanzerl|hackbällchen|köttbullar', 250, 18, 2, 19, { por: 125, pc: 70 }],
+  ['Rindfleisch', 'rindfleisch|steak|steaks|rumpsteak|rind|roastbeef|gulasch|braten|rinderbraten|schweinebraten', 160, 22, 0, 8, { por: 180 }],
+  ['Schweinefleisch', 'schweinefleisch|schwein|kotelett|schweinefilet|nackensteak|pulled pork|geschnetzeltes', 180, 21, 0, 10, { por: 180, pc: 180 }],
+  ['Schnitzel', 'schnitzel|wiener schnitzel|jägerschnitzel|cordon bleu|nuggets|chicken nuggets', 230, 17, 13, 12, { pc: 160, por: 160 }],
+  ['Bratwurst', 'bratwurst|bratwürste|wurst|würste|rostbratwurst|grillwurst|rostbratwürstchen|nürnberger', 300, 13, 1, 27, { pc: 100 }],
+  ['Würstchen', 'würstchen|wiener|wienerle|frankfurter|bockwurst|weißwurst|weißwürste|hotdog|hot dog', 270, 12, 1, 24, { pc: 55 }],
+  ['Salami', 'salami|aufschnitt|wurstaufschnitt|mortadella|lyoner|fleischwurst|chorizo', 360, 20, 1, 31, { sl: 10, por: 30 }],
+  ['Schinken', 'schinken|kochschinken|putenschinken|hähnchenbrustaufschnitt|lachsschinken|serrano|räucherschinken|speck|bacon', 130, 20, 1, 5, { sl: 20, por: 40 }],
+  ['Leberkäse', 'leberkäse|fleischkäse|leberkäs|leberkässemmel', 290, 12, 1, 27, { sl: 100, pc: 100 }],
+  ['Lachs', 'lachs|lachsfilet|räucherlachs|forelle|fisch|fischfilet|seelachs|kabeljau|dorsch', 180, 21, 0, 11, { por: 125, pc: 125 }],
+  ['Thunfisch', 'thunfisch|thun', 110, 25, 0, 1, { can: 150, por: 150, pc: 150 }],
+  ['Fischstäbchen', 'fischstäbchen|backfisch', 200, 12, 18, 9, { pc: 30, por: 150 }],
+  ['Garnelen', 'garnelen|shrimps|krabben|scampi|gambas', 90, 19, 0.5, 1.5, { por: 125 }],
+  ['Ei', 'ei|eier|spiegelei|spiegeleier|rührei|rühreier|omelett|omelette|frühstücksei|eiklar|eiweiß', 140, 12.5, 0.7, 10, { pc: 60 }],
+  ['Tofu', 'tofu|seitan|tempeh|veggie burger|sojageschnetzeltes', 130, 14, 2, 7, { por: 150, pc: 150 }],
+  ['Linsen', 'linsen|linseneintopf|dal|dhal', 115, 9, 20, 0.4, { por: 200 }],
+  ['Kichererbsen', 'kichererbsen|falafel', 160, 7.5, 20, 6, { por: 150, pc: 20 }],
+  ['Bohnen', 'bohnen|kidneybohnen|weiße bohnen|baked beans|edamame', 100, 7, 14, 0.8, { por: 150, can: 250 }],
+  // Milchprodukte
+  ['Milch', 'milch|vollmilch|fettarme milch|kuhmilch|laktosefreie milch|h milch|frischmilch|buttermilch', 64, 3.4, 4.8, 3.5, { liq: 1, gl: 250, pc: 250, por: 250, cup: 250, bt: 1000 }],
+  ['Pflanzendrink', 'hafermilch|haferdrink|sojamilch|sojadrink|mandelmilch|mandeldrink|pflanzenmilch', 45, 1.2, 6.5, 1.5, { liq: 1, gl: 250, pc: 250, por: 250, bt: 1000 }],
+  ['Joghurt', 'joghurt|jogurt|naturjoghurt|fruchtjoghurt|yoghurt|yogurt|kefir|ayran|actimel', 70, 3.5, 6, 3.5, { cup: 150, por: 150, pc: 150 }],
+  ['Griechischer Joghurt', 'griechischer joghurt|griechisch joghurt|greek yogurt|griechischen joghurt', 120, 6, 4, 10, { cup: 150, por: 150, pc: 150 }],
+  ['Skyr', 'skyr|high protein joghurt|proteinjoghurt|protein joghurt|protein pudding|proteinpudding', 63, 11, 4, 0.2, { cup: 150, por: 150, pc: 150 }],
+  ['Magerquark', 'quark|magerquark|speisequark|proteinquark|protein quark', 67, 12, 4, 0.3, { cup: 250, por: 250, pc: 250 }],
+  ['Hüttenkäse', 'hüttenkäse|körniger frischkäse|cottage cheese', 100, 12, 3, 4.5, { cup: 200, por: 200, pc: 200 }],
+  ['Käse', 'käse|gouda|emmentaler|edamer|bergkäse|cheddar|butterkäse|tilsiter|parmesan|scheiblettenkäse|käsescheibe|käsescheiben|reibekäse|geriebener käse', 360, 25, 0, 28, { sl: 25, por: 30, pc: 25 }],
+  ['Mozzarella', 'mozzarella|burrata', 250, 18, 1, 19, { pc: 125, por: 125 }],
+  ['Feta', 'feta|schafskäse|hirtenkäse|halloumi|grillkäse|camembert|brie', 280, 18, 1, 22, { por: 60, pc: 60 }],
+  ['Frischkäse', 'frischkäse|philadelphia|kräuterquark|quark mit kräutern', 250, 6, 3, 24, { por: 30, el: 20 }],
+  ['Butter', 'butter|margarine|halbfettbutter|rama', 740, 0.7, 0.6, 81, { por: 10, el: 15, sl: 10 }],
+  ['Sahne', 'sahne|schlagsahne|schmand|saure sahne|creme fraiche|crème fraîche|kochsahne', 300, 2.4, 3.2, 31, { por: 30, el: 15 }],
+  ['Pudding', 'pudding|grießbrei|grießpudding|milchschnitte|dessert|nachtisch', 110, 3, 18, 3, { cup: 125, por: 125, pc: 125 }],
+  ['Eis', 'eis|eiscreme|speiseeis|eiskugel|eiskugeln|magnum', 200, 3.5, 24, 10, { pc: 50, por: 100 }],
+  ['Proteinshake', 'proteinshake|protein shake|eiweißshake|eiweiß shake|shake|whey|proteinpulver|eiweißpulver|wheyprotein|whey protein|messlöffel protein|scoop', 380, 75, 8, 6, { por: 30 }],
+  // Obst
+  ['Banane', 'banane|bananen', 90, 1.1, 20, 0.3, { pc: 120 }],
+  ['Apfel', 'apfel|äpfel|apfelmus', 54, 0.3, 12, 0.2, { pc: 180 }],
+  ['Birne', 'birne|birnen', 55, 0.4, 12, 0.3, { pc: 170 }],
+  ['Orange', 'orange|orangen|apfelsine|apfelsinen|grapefruit', 47, 1, 9, 0.2, { pc: 180 }],
+  ['Mandarine', 'mandarine|mandarinen|clementine|clementinen|nektarine|nektarinen|pfirsich|pfirsiche|aprikose|aprikosen|pflaume|pflaumen', 48, 0.8, 10, 0.2, { pc: 80 }],
+  ['Kiwi', 'kiwi|kiwis', 60, 1, 11, 0.6, { pc: 75 }],
+  ['Weintrauben', 'trauben|weintrauben|kirschen', 70, 0.8, 16, 0.3, { por: 125, pc: 125 }],
+  ['Beeren', 'beeren|erdbeeren|erdbeere|himbeeren|heidelbeeren|blaubeeren|brombeeren|beerenmischung', 40, 0.8, 7, 0.5, { por: 125, pc: 125 }],
+  ['Mango', 'mango|mangos|papaya', 60, 0.6, 13, 0.4, { pc: 300, por: 150 }],
+  ['Ananas', 'ananas|melone|wassermelone|honigmelone', 45, 0.5, 10, 0.2, { por: 200, pc: 200 }],
+  ['Avocado', 'avocado|avocados|guacamole', 160, 2, 2, 15, { pc: 150, por: 75 }],
+  ['Trockenobst', 'rosinen|datteln|dattel|trockenobst|getrocknete mango|feigen|cranberries', 290, 2.5, 66, 0.5, { por: 30, pc: 8 }],
+  // Gemüse
+  ['Salat', 'salat|blattsalat|eisbergsalat|rucola|feldsalat|kopfsalat|beilagensalat|gemischter salat', 17, 1.3, 2, 0.2, { por: 100, pc: 100 }],
+  ['Tomaten', 'tomate|tomaten|cherrytomaten|kirschtomaten|tomatensalat', 18, 1, 3, 0.2, { pc: 80, por: 150 }],
+  ['Gurke', 'gurke|gurken|salatgurke|gurkensalat|gewürzgurke|gewürzgurken', 13, 0.6, 2, 0.1, { pc: 100, por: 100 }],
+  ['Paprika', 'paprika|paprikaschote|paprikas', 30, 1, 5, 0.3, { pc: 150 }],
+  ['Brokkoli', 'brokkoli|broccoli|blumenkohl|rosenkohl|grüne bohnen|spargel|kohlrabi', 32, 3, 3.5, 0.4, { por: 200 }],
+  ['Karotten', 'karotte|karotten|möhre|möhren|mohrrübe|mohrrüben', 36, 0.8, 7, 0.2, { pc: 80, por: 150 }],
+  ['Gemüse', 'gemüse|gemüsepfanne|ofengemüse|wokgemüse|zucchini|aubergine|pilze|champignons|spinat|lauch|kohl|sauerkraut|rotkohl|zwiebel|zwiebeln', 35, 2, 5, 0.5, { por: 200, pc: 150 }],
+  ['Mais', 'mais|maiskolben|erbsen|erbsen und möhren', 85, 3.5, 15, 1, { por: 150, can: 140, pc: 200 }],
+  // Nüsse, Aufstriche, Fette
+  ['Nüsse', 'nüsse|nuss|walnüsse|haselnüsse|cashews|cashewkerne|studentenfutter|nussmischung|pistazien|kerne|sonnenblumenkerne|kürbiskerne|chiasamen|leinsamen', 610, 18, 12, 54, { por: 30, el: 10 }],
+  ['Mandeln', 'mandeln|mandel', 600, 24, 6, 53, { por: 30, el: 10 }],
+  ['Erdnüsse', 'erdnüsse|erdnuss|erdnusskerne', 600, 26, 10, 49, { por: 30, el: 10 }],
+  ['Erdnussbutter', 'erdnussbutter|erdnussmus|peanut butter|nussmus|mandelmus', 600, 25, 14, 50, { por: 20, el: 15, sl: 20 }],
+  ['Nuss-Nougat-Creme', 'nutella|nusscreme|nuss nougat creme|schokocreme|nougatcreme', 540, 6, 57, 31, { por: 20, el: 15 }],
+  ['Marmelade', 'marmelade|konfitüre|gelee|aufstrich', 250, 0.3, 60, 0.1, { por: 20, el: 15 }],
+  ['Honig', 'honig|ahornsirup|sirup|agavendicksaft', 310, 0.4, 76, 0, { por: 20, el: 20 }],
+  ['Zucker', 'zucker', 400, 0, 100, 0, { por: 5, el: 12, pc: 3 }],
+  ['Öl', 'öl|olivenöl|rapsöl|sonnenblumenöl|kokosöl|bratöl|leinöl', 880, 0, 0, 100, { por: 10, el: 10 }],
+  ['Hummus', 'hummus|humus|aufstrich vegan', 250, 7, 14, 18, { por: 50, el: 20 }],
+  ['Pesto', 'pesto', 450, 5, 5, 45, { por: 30, el: 15 }],
+  ['Ketchup', 'ketchup|bbq soße|barbecuesoße|grillsoße|currysoße|currysauce', 110, 1.2, 25, 0.2, { por: 20, el: 15 }],
+  ['Mayonnaise', 'mayo|mayonnaise|remoulade|aioli|knoblauchsoße|knoblauchsauce|burgersoße|salatdressing|dressing', 600, 1, 4, 64, { por: 20, el: 15 }],
+  ['Soße', 'soße|sauce|sosse|tomatensoße|tomatensauce|tomatensosse|bratensoße|rahmsoße|rahmsauce|käsesoße|hollandaise', 80, 1.5, 6, 5.5, { por: 100 }],
+  // Snacks & Süßes
+  ['Proteinriegel', 'proteinriegel|protein riegel|eiweißriegel|protein bar|proteinbar', 360, 33, 30, 12, { pc: 55, por: 55 }],
+  ['Müsliriegel', 'müsliriegel|riegel|fruchtriegel|haferriegel|energieriegel|corny', 400, 6, 65, 13, { pc: 25, por: 25 }],
+  ['Schokolade', 'schokolade|schoki|schokoriegel|snickers|mars|twix|kitkat|duplo|kinderriegel|bounty|pralinen|schokobons|ritter sport', 530, 7, 57, 30, { por: 25, pc: 40, el: 10 }],
+  ['Chips', 'chips|kartoffelchips|nachos|tortillachips|flips|erdnussflips|salzstangen|cracker|popcorn', 520, 6, 55, 30, { por: 50, pc: 50, can: 175 }],
+  ['Gummibärchen', 'gummibärchen|gummibären|haribo|fruchtgummi|süßigkeiten|bonbons|lakritz', 340, 6, 77, 0.3, { por: 50, pc: 2 }],
+  // Gerichte
+  ['Pizza', 'pizza|pizzen|flammkuchen|pizza salami|pizza margherita|pizza margarita|pizza funghi|pizza tonno|pizza hawaii|pizza schinken|tiefkühlpizza', 250, 10, 30, 10, { pc: 350, por: 350, pcu: 120, sl: 120 }],
+  ['Pizzastück', 'pizzastück|stück pizza|pizzaecke|pizzaschnitte', 250, 10, 30, 10, { pc: 120, por: 120 }],
+  ['Döner', 'döner|dönerkebab|döner kebab|kebab|kebap|dürüm|dürum|yufka|gyros|gyrosteller|dönerteller|döner teller', 220, 12, 22, 9, { pc: 400, por: 400 }],
+  ['Burger', 'burger|hamburger|cheeseburger|big mac|whopper|chickenburger', 250, 13, 24, 11, { pc: 220 }],
+  ['Currywurst', 'currywurst', 230, 9, 12, 16, { pc: 250, por: 250 }],
+  ['Spaghetti Bolognese', 'bolognese|spaghetti bolognese|nudeln bolognese|nudeln mit bolognese|nudeln mit hackfleischsoße|spaghetti bolo|lasagne|lasagna|nudelauflauf|auflauf|carbonara|spaghetti carbonara', 140, 7, 16, 5, { por: 450 }],
+  ['Chili con Carne', 'chili|chili con carne|chili sin carne', 110, 8, 9, 4.5, { por: 400 }],
+  ['Curry', 'curry|hähnchencurry|hähnchen curry|chicken curry|thaicurry|thai curry|currygericht|butter chicken', 120, 7, 9, 6.5, { por: 350 }],
+  ['Bowl / Pfanne', 'gebratener reis|reispfanne|nasi goreng|gebratene nudeln|bami goreng|asiapfanne|wok|bowl|buddha bowl|poke bowl|quinoa bowl|reis bowl|pokebowl|burrito|burritos|sushi', 150, 6.5, 22, 4.5, { por: 450, pc: 350 }],
+  ['Suppe', 'suppe|eintopf|brühe|nudelsuppe|gemüsesuppe|kartoffelsuppe|tomatensuppe|ramen', 60, 3, 7, 2, { por: 400 }],
+  ['Kartoffelsalat', 'kartoffelsalat|nudelsalat', 160, 2.5, 15, 10, { por: 200 }],
+  ['Rührei mit Speck', 'bacon and eggs|ham and eggs', 230, 15, 1, 19, { por: 200 }],
+  // Getränke
+  ['Kaffee', 'kaffee|espresso|americano|filterkaffee|kaffee schwarz', 2, 0.2, 0.3, 0, { liq: 1, pc: 200, cup: 200, gl: 200, por: 200 }],
+  ['Cappuccino', 'cappuccino|milchkaffee|latte|latte macchiato|flat white|café latte|cafe latte', 45, 2.5, 3.5, 2.2, { liq: 1, pc: 250, cup: 250, gl: 300, por: 250 }],
+  ['Tee', 'tee|kräutertee|grüner tee|früchtetee|schwarztee|pfefferminztee', 1, 0, 0.2, 0, { liq: 1, pc: 250, cup: 250, gl: 250, por: 250 }],
+  ['Wasser', 'wasser|mineralwasser|sprudel|leitungswasser|sprudelwasser', 0, 0, 0, 0, { liq: 1, pc: 250, gl: 250, bt: 500, por: 250 }],
+  ['Cola', 'cola|limo|limonade|fanta|sprite|eistee|mezzo mix|spezi|softdrink|fassbrause', 42, 0, 10.5, 0, { liq: 1, gl: 300, bt: 500, can: 330, pc: 330, por: 330 }],
+  ['Cola Zero', 'cola zero|coke zero|cola light|zero|pepsi max|light limo', 0.5, 0, 0, 0, { liq: 1, gl: 300, bt: 500, can: 330, pc: 330, por: 330 }],
+  ['Saft', 'saft|orangensaft|apfelsaft|multivitaminsaft|o saft|traubensaft|nektar', 45, 0.6, 10, 0.1, { liq: 1, gl: 200, bt: 1000, pc: 200, por: 200 }],
+  ['Saftschorle', 'schorle|apfelschorle|saftschorle|johannisbeerschorle', 24, 0.1, 5.5, 0, { liq: 1, gl: 300, bt: 500, pc: 500, por: 500 }],
+  ['Smoothie', 'smoothie|smoothies', 55, 0.7, 12, 0.3, { liq: 1, gl: 250, bt: 250, pc: 250, por: 250 }],
+  ['Kakao', 'kakao|kakaomilch|schokomilch|heiße schokolade|milchshake|milkshake', 80, 3.4, 11, 2.5, { liq: 1, gl: 250, cup: 250, pc: 250, por: 250, bt: 500 }],
+  ['Energydrink', 'energydrink|energy drink|energy|red bull|monster', 46, 0, 11, 0, { liq: 1, can: 250, pc: 250, gl: 250, bt: 500, por: 250 }],
+  ['Bier', 'bier|pils|weizen|weißbier|radler|helles|alster|kölsch', 43, 0.5, 3.5, 0, { liq: 1, gl: 500, bt: 500, can: 500, pc: 500, por: 500 }],
+  ['Wein', 'wein|rotwein|weißwein|rosé|sekt|prosecco|aperol|aperol spritz', 80, 0.1, 2.6, 0, { liq: 1, gl: 200, bt: 750, pc: 200, por: 200 }]
+];
+
+/* Mengen-Wörter */
+const FOOD_NUM = { ein: 1, eine: 1, einen: 1, einem: 1, einer: 1, eins: 1, zwei: 2, drei: 3, vier: 4, fünf: 5, sechs: 6, sieben: 7, acht: 8, neun: 9, zehn: 10, elf: 11, zwölf: 12, fünfzehn: 15, zwanzig: 20, dreißig: 30, vierzig: 40, fünfzig: 50, hundert: 100, einhundert: 100, zweihundert: 200, dreihundert: 300, vierhundert: 400, fünfhundert: 500, tausend: 1000,
+  halb: 0.5, halbe: 0.5, halben: 0.5, halber: 0.5, halbes: 0.5, hälfte: 0.5, viertel: 0.25, anderthalb: 1.5, eineinhalb: 1.5, einhalb: 1.5, zweieinhalb: 2.5, dreieinhalb: 3.5, paar: 2, doppelte: 2, doppelten: 2, doppelter: 2 };
+/* Einheiten → Art (g/ml als Zahl, sonst Schlüssel der Portionsgrößen) */
+const FOOD_UNIT = { g: 'g', gr: 'g', gramm: 'g', kg: 'kg', kilo: 'kg', ml: 'ml', milliliter: 'ml', l: 'l', liter: 'l', cl: 'cl',
+  stück: 'pc', stk: 'pc', stücke: 'pc', stücks: 'pc', scheibe: 'sl', scheiben: 'sl', schnitte: 'sl', schnitten: 'sl',
+  el: 'el', esslöffel: 'el', löffel: 'el', tl: 'tl', teelöffel: 'tl', glas: 'gl', gläser: 'gl', becher: 'cup', tasse: 'cup', tassen: 'cup', pott: 'cup',
+  dose: 'can', dosen: 'can', büchse: 'can', packung: 'can', packungen: 'can', tüte: 'can', tüten: 'can', flasche: 'bt', flaschen: 'bt',
+  portion: 'por', portionen: 'por', teller: 'por', schüssel: 'por', schale: 'por', schälchen: 'por', handvoll: 'hand', hand: 'hand', kugel: 'pc', kugeln: 'pc', messlöffel: 'por', scoop: 'por', scoops: 'por', riegel: 'pc' };
+const FOOD_UNIT_PL = { sl: 'Scheiben', gl: 'Gläser', can: 'Packungen', bt: 'Flaschen', por: 'Portionen' };
+const FOOD_UNIT_LABEL = { pc: 'Stück', sl: 'Scheibe', el: 'EL', tl: 'TL', gl: 'Glas', cup: 'Becher', can: 'Packung', bt: 'Flasche', por: 'Portion', hand: 'Handvoll' };
+const FOOD_SEP = new Set(['und', 'mit', 'dazu', 'plus', 'sowie', 'außerdem', 'danach', 'dann', 'noch', 'zum', 'zur', 'als', 'oder', 'nachtisch', 'frühstück', 'mittagessen', 'abendessen', 'mittag', 'abends', 'morgens', 'mittags', 'snack', 'zwischendurch']);
+const FOOD_STOP = new Set(['ich', 'hab', 'morgen', 'früh', 'abend', 'nachmittag', 'habe', 'hatte', 'heute', 'gestern', 'gegessen', 'getrunken', 'esse', 'trinke', 'gerade', 'eben', 'vorhin', 'etwas', 'bisschen', 'bißchen', 'ca', 'circa', 'etwa', 'ungefähr', 'so', 'auch', 'der', 'die', 'das', 'den', 'dem', 'des', 'mein', 'meine', 'meinen', 'von', 'vom', 'mir', 'es', 'gab', 'war', 'waren', 'zu', 'im', 'in', 'am', 'auf', 'aus', 'beim', 'bei', 'nach', 'vor', 'viel', 'wenig', 'kleine', 'kleinen', 'kleiner', 'kleines', 'große', 'großen', 'großer', 'großes', 'groß', 'klein', 'normale', 'normalen', 'ganze', 'ganzen', 'ganzer', 'ganzes', 'je', 'jeweils', 'davon', 'insgesamt', 'stück', 'frühstücken', 'gefrühstückt', 'ja', 'also', 'hmm', 'äh', 'ähm', 'okay', 'ok', 'roh', 'gekocht', 'gebraten', 'frisch', 'selbstgemacht', 'selbst', 'gemacht', 'leckere', 'lecker', 'nochmal', 'wieder', 'mal', 'man', 'wir', 'uns']);
+
+let _foodIndex = null;
+function foodIndex(custom) {
+  // Alias-Liste, längste zuerst; eigene Lebensmittel haben Vorrang
+  const list = [];
+  (custom || []).filter(c => !c.del && c.name).forEach(c => {
+    const food = { name: c.name, custom: true, k: c.kcal, p: c.protein, c: c.carbs, f: c.fat, grams: c.grams > 0 ? c.grams : 0, u: { pc: c.grams || 0 } };
+    String(c.name).toLowerCase().split(/[\/,;|]/).map(s => s.trim()).filter(Boolean).forEach(a => list.push({ toks: foodTokens(a), food }));
+  });
+  if (!_foodIndex) {
+    _foodIndex = [];
+    FOODS.forEach(([name, aliases, k, p, c, f, u]) => {
+      const food = { name, k, p, c, f, u };
+      aliases.split('|').forEach(a => _foodIndex.push({ toks: foodTokens(a), food }));
+    });
+  }
+  return list.concat(_foodIndex).sort((x, y) => y.toks.length - x.toks.length || y.toks.join('').length - x.toks.join('').length);
+}
+function foodTokens(s) {
+  return String(s).toLowerCase()
+    .replace(/(\d)\s*,\s*(\d)/g, '$1.$2')          // 1,5 → 1.5
+    .replace(/(\d)\s*([a-zäöüß])/g, '$1 $2')       // 200g → 200 g
+    .replace(/([a-zäöüß])(\d)/g, '$1 $2')
+    .replace(/[^a-zäöüß0-9.]+/g, ' ')
+    .trim().split(/\s+/).filter(Boolean);
+}
+function foodNum(t) {
+  if (/^\d+(\.\d+)?$/.test(t)) return Number(t);
+  if (t in FOOD_NUM) return FOOD_NUM[t];
+  return null;
+}
+/* Passt ein Wort zu einem Alias-Wort? exakt, Plural-Endung, oder Wortende bei zusammengesetzten Wörtern */
+function foodTokMatch(tok, a, fuzzy) {
+  if (tok === a) return true;
+  if (!fuzzy) return false;
+  if (a.length >= 3 && tok.startsWith(a) && /^(n|en|e|s|er|es)$/.test(tok.slice(a.length))) return true;
+  if (a.length >= 4 && tok.length > a.length + 2 && tok.endsWith(a)) return true;
+  return false;
+}
+function parseFoodLocal(text, custom) {
+  const idx = foodIndex(custom);
+  const toks = foodTokens(text);
+  const items = [], unknown = [];
+  let qty = null, unit = null, chunk = [], chunkHit = false;
+  let last = null; // zuletzt erkanntes Lebensmittel im aktuellen Abschnitt ohne eigene Menge
+  const flush = () => {
+    if (last && (qty != null || unit)) { items[last.i] = foodItem(last.food, qty, unit, items[last.i - 1]); }
+    qty = null; unit = null; last = null;
+    const rest = chunk.filter(t => !FOOD_STOP.has(t) && foodNum(t) == null && !(t in FOOD_UNIT) && !/^\d/.test(t));
+    if (!chunkHit && rest.length) unknown.push(rest.join(' '));
+    chunk = []; chunkHit = false;
+  };
+  for (let i = 0; i < toks.length;) {
+    const t = toks[i];
+    if (FOOD_SEP.has(t)) { flush(); i++; continue; }
+    const n = foodNum(t);
+    if (n != null) {
+      // „ein paar“, „zwei halbe“ … → letzte Zahl gewinnt, „eineinhalb“ etc. schon als Wort
+      qty = n; // „ein paar“ → letzte Zahl gewinnt
+      chunk.push(t); i++; continue;
+    }
+    if (t in FOOD_UNIT) { unit = FOOD_UNIT[t]; chunk.push(t); i++; continue; }
+    // Lebensmittel suchen: erst exakt (längster Alias), dann tolerant
+    let hit = null;
+    for (const fuzzy of [false, true]) {
+      for (const e of idx) {
+        const L = e.toks.length;
+        if (i + L > toks.length) continue;
+        let ok = true;
+        for (let j = 0; j < L && ok; j++) ok = foodTokMatch(toks[i + j], e.toks[j], fuzzy && (j === L - 1 || L === 1));
+        if (ok) { hit = { e, L }; break; }
+      }
+      if (hit) break;
+    }
+    if (!hit) { chunk.push(t); i++; continue; }
+    const prev = items[items.length - 1];
+    last = qty == null && !unit ? { i: items.length, food: hit.e.food } : null;
+    items.push(foodItem(hit.e.food, qty, unit, prev));
+    chunk.push(...toks.slice(i, i + hit.L)); chunkHit = true;
+    i += hit.L; qty = null; unit = null;
+  }
+  flush();
+  return { items, unknown };
+}
+function foodItem(food, qty, unit, prev) {
+  const u = food.u || {};
+  const liq = !!u.liq;
+  let grams, amount;
+  const q = qty != null ? qty : 1;
+  const base = u.pc || u.por || 100;
+  if (unit === 'g' || unit === 'ml') grams = q;
+  else if (unit === 'kg' || unit === 'l') grams = q * 1000;
+  else if (unit === 'cl') grams = q * 10;
+  else if (unit === 'tl') grams = q * (u.el ? u.el / 3 : 5);
+  else if (unit === 'hand') grams = q * 30;
+  else if (unit === 'pc' && u.pcu) grams = q * u.pcu;
+  else if (unit && u[unit]) grams = q * u[unit];
+  else if (unit === 'el') grams = q * 15;
+  else if (unit === 'sl') grams = q * 30;
+  else if (unit === 'gl' || unit === 'cup') grams = q * (liq ? 250 : u.por || 150);
+  else if (unit === 'bt') grams = q * (liq ? 500 : base);
+  else if (unit) grams = q * (u.por || base);
+  else if (food.name === 'Milch' && qty == null && prev && /^(Kaffee|Tee|Haferflocken|Müsli|Cornflakes)$/.test(prev.name)) grams = prev.name === 'Kaffee' || prev.name === 'Tee' ? 30 : 200;
+  else if (qty == null && u.por && !liq) { grams = u.por; unit = 'por'; }
+  else grams = q * base;
+  // eigene Lebensmittel: Werte gelten pro Portion
+  if (food.custom) {
+    const portions = (unit === 'g' || unit === 'ml' || unit === 'kg' || unit === 'l') && food.grams ? grams / food.grams : q;
+    amount = (unit === 'g' || unit === 'ml' || unit === 'kg' || unit === 'l') && food.grams ? fmtAmt(grams, liq) : fmtQ(portions) + (portions > 1 ? ' Portionen' : ' Portion') + (food.grams ? ' (' + fmtAmt(Math.round(portions * food.grams), false) + ')' : '');
+    return { name: food.name, amount, kcal: Math.round(food.k * portions), protein: Math.round(food.p * portions), carbs: Math.round(food.c * portions), fat: Math.round(food.f * portions) };
+  }
+  grams = Math.max(1, Math.round(grams));
+  if (unit === 'g' || unit === 'ml' || unit === 'kg' || unit === 'l' || unit === 'cl') amount = fmtAmt(grams, liq);
+  else {
+    const key = unit || (u.pc ? 'pc' : 'por');
+    const lbl = q > 1 && FOOD_UNIT_PL[key] ? FOOD_UNIT_PL[key] : FOOD_UNIT_LABEL[key];
+    amount = (liq && !unit ? '' : fmtQ(q) + ' ' + lbl + ' ') + (liq && !unit ? fmtAmt(grams, true) : '(' + fmtAmt(grams, liq) + ')');
+  }
+  const m = grams / 100;
+  return { name: food.name, amount: amount.trim(), kcal: Math.round(food.k * m), protein: Math.round(food.p * m), carbs: Math.round(food.c * m), fat: Math.round(food.f * m) };
+}
+function fmtQ(q) { return String(Math.round(q * 100) / 100).replace('.', ','); }
+function fmtAmt(g, liq) { return liq && g >= 1000 ? fmtQ(g / 1000) + ' l' : Math.round(g) + (liq ? ' ml' : ' g'); }
+
+
 /* ---------- Spracheingabe (falls der Browser sie anbietet; sonst Diktierfunktion der Tastatur) ---------- */
 const SpeechRec = typeof window !== 'undefined' ? (window.SpeechRecognition || window.webkitSpeechRecognition || null) : null;
 let _rec = null;
@@ -7226,6 +7530,7 @@ function foodCard(r) {
   const entries = foodDayEntries(date);
   const t = foodTotals(entries);
   const hasKey = !!aiKey();
+  const cf = (state.customFoods || []).filter(c => !c.del);
   const label = isToday ? 'Heute' : date === shiftISO(todayISO(), -1) ? 'Gestern' : fmtDate(date);
   // 7-Tage-Schnitt über Tage, an denen etwas eingetragen wurde
   const days = [];
@@ -7238,11 +7543,12 @@ function foodCard(r) {
     ${bar('Kalorien', t.kcal, r && r.kcal, 'kcal')}
     <div class="grid3" style="gap:10px">${bar('Protein', t.protein, r && r.protein, 'g')}${bar('Kohlenh.', t.carbs, r && r.carbs, 'g')}${bar('Fett', t.fat, r && r.fat, 'g')}</div>
     ${r && isToday && entries.length ? `<p class="small" style="margin:8px 0 0">${left > 0 ? `Noch <strong>${fmt(left)} kcal</strong> und ${fmt(Math.max(0, Math.round(r.protein - t.protein)))} g Protein bis zum Ziel.` : `Tagesziel erreicht ✓`}</p>` : ''}
-    ${hasKey ? `<div class="field" style="margin-top:14px"><label for="foodIn">Was hast du gegessen?</label>
-      <textarea id="foodIn" data-aidraft="foodIn" placeholder="z. B. „Zwei Brötchen mit Käse, ein Glas Milch und eine Banane“" ${ui.foodBusy ? 'disabled' : ''}>${esc(ui.aiDraft.foodIn || '')}</textarea>
-      <div class="hint">${SpeechRec ? 'Tippe auf „Sprechen“ oder schreib es auf.' : 'Tipp: Nutze das Mikrofon auf deiner Tastatur zum Diktieren.'} Die KI rechnet Kalorien und Makros aus.</div></div>
-      <div class="row" style="gap:8px">${micBtn('foodIn')}<button type="button" class="btn primary" data-action="food-add" ${ui.foodBusy ? 'disabled' : ''}>${ui.foodBusy ? 'Rechne …' : icon('plus') + ' Eintragen'}</button></div>`
-    : `<div class="notice info" style="margin-top:14px"><strong>Essen per Sprache eintragen</strong>Verbinde einmal den KI-Coach, dann sagst du einfach, was du gegessen hast, und die App rechnet Kalorien und Makros aus. <button type="button" class="btn sm soft" style="margin-top:8px" data-action="tab" data-tab="coach">Einrichten</button></div>`}
+    <div class="field" style="margin-top:14px"><label for="foodIn">Was hast du gegessen?</label>
+      <textarea id="foodIn" data-aidraft="foodIn" placeholder="z. B. „Zwei Brötchen mit Käse, ein Glas Milch und eine Banane“ oder „200 g Hähnchen mit Reis“" ${ui.foodBusy ? 'disabled' : ''}>${esc(ui.aiDraft.foodIn || '')}</textarea>
+      <div class="hint">${SpeechRec ? 'Tippe auf „Sprechen“ oder schreib es auf.' : 'Tipp: Nutze das Mikrofon auf deiner Tastatur zum Diktieren.'} Mengen wie „200 g“, „2 Scheiben“ oder „ein Glas“ machen es genauer – ohne Menge nimmt die App eine übliche Portion.</div></div>
+    <div class="row" style="gap:8px">${micBtn('foodIn')}<button type="button" class="btn primary" data-action="food-add" ${ui.foodBusy ? 'disabled' : ''}>${ui.foodBusy ? 'Rechne …' : icon('plus') + ' Eintragen'}</button></div>
+    ${(ui.foodUnknown || []).length ? `<div class="notice warn" style="margin-top:12px"><strong>Nicht erkannt: ${ui.foodUnknown.map(u => '„' + esc(u) + '“').join(', ')}</strong>Leg es einmal als eigenes Lebensmittel an – ab dann erkennt die App es immer. Die Werte stehen meist auf der Packung.
+      <div class="row" style="gap:6px;margin-top:8px">${ui.foodUnknown.map(u => `<button type="button" class="btn sm soft" data-action="cf-new" data-v="${esc(u)}">${icon('plus')} ${esc(u)}</button>`).join('')}<button type="button" class="btn sm ghost" data-action="cf-dismiss">Ignorieren</button></div></div>` : ''}
     ${entries.length ? `<ul class="food-list">${entries.slice().reverse().map(f => `<li>
       <div class="row between" style="align-items:flex-start;flex-wrap:nowrap;gap:8px"><div class="muted small">${esc(new Date(f.at).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }))} · „${esc(f.text)}“</div>
       <button type="button" class="btn sm ghost" data-action="food-del" data-id="${esc(f.id)}" aria-label="Eintrag löschen">${icon('x')}</button></div>
@@ -7250,6 +7556,19 @@ function foodCard(r) {
       ${f.note ? `<div class="hint" style="margin:4px 0 0">${esc(f.note)}</div>` : ''}
     </li>`).join('')}</ul>` : `<p class="muted small" style="margin:12px 0 0">${isToday ? 'Heute noch nichts eingetragen.' : 'An diesem Tag nichts eingetragen.'}</p>`}
     ${avg ? `<p class="hint" style="margin:10px 0 0">Schnitt der letzten Tage mit Einträgen: <strong>${fmt(avg)} kcal</strong>${r ? ` (Ziel ${fmt(Math.round(r.kcal / 10) * 10)})` : ''}.</p>` : ''}
+    <details class="fold" data-details="cfOpen" ${ui.cfOpen ? 'open' : ''} style="margin-top:12px"><summary><strong class="small">Eigene Lebensmittel${cf.length ? ' (' + cf.length + ')' : ''}</strong>${icon('chev', 'chev')}</summary><div class="fold-body">
+      <p class="hint" style="margin-top:0">Für Sachen, die die App nicht kennt (z. B. dein Lieblings-Müsli oder ein Gericht aus der Mensa). Werte pro Portion – stehen meist auf der Packung.</p>
+      <div class="field"><label for="cfName">Name</label><input id="cfName" type="text" autocomplete="off" placeholder="z. B. Mensa-Pasta" value="${esc(ui.cfName || '')}"></div>
+      <div class="grid3" style="gap:8px">
+        <div class="field"><label for="cfG">Portion (g/ml)</label><input id="cfG" type="number" inputmode="decimal" min="0" placeholder="optional"></div>
+        <div class="field"><label for="cfK">kcal</label><input id="cfK" type="number" inputmode="decimal" min="0"></div>
+        <div class="field"><label for="cfP">Protein (g)</label><input id="cfP" type="number" inputmode="decimal" min="0"></div>
+        <div class="field"><label for="cfC">Kohlenh. (g)</label><input id="cfC" type="number" inputmode="decimal" min="0"></div>
+        <div class="field"><label for="cfF">Fett (g)</label><input id="cfF" type="number" inputmode="decimal" min="0"></div>
+      </div>
+      <button type="button" class="btn soft" data-action="cf-add">${icon('plus')} Speichern</button>
+      ${cf.length ? `<ul class="food-list">${cf.map(c => `<li><div class="food-item"><span><strong>${esc(c.name)}</strong> <span class="muted small">pro Portion${c.grams ? ' (' + fmt(c.grams) + ' g)' : ''}</span></span><span class="row" style="gap:6px;flex-wrap:nowrap"><span class="small r">${fmt(c.kcal)} kcal<br><span class="muted">${fmt(c.protein)} P · ${fmt(c.carbs)} K · ${fmt(c.fat)} F</span></span><button type="button" class="btn sm ghost" data-action="cf-del" data-id="${esc(c.id)}" aria-label="${esc(c.name)} löschen">${icon('x')}</button></span></div></li>`).join('')}</ul>` : ''}
+    </div></details>
   </div>`;
 }
 async function addFood() {
@@ -7257,9 +7576,16 @@ async function addFood() {
   const text = (f ? f.value : ui.aiDraft.foodIn || '').trim();
   if (!text) { toast('Schreib oder sag zuerst, was du gegessen hast.'); return; }
   stopMic();
-  ui.foodBusy = true; render();
+  ui.foodBusy = true; ui.foodUnknown = []; render();
   try {
-    const res = await aiParseFood(text);
+    let res;
+    if (aiKey()) res = await aiParseFood(text);
+    else {
+      const loc = parseFoodLocal(text, state.customFoods);
+      ui.foodUnknown = loc.unknown.slice(0, 4);
+      res = { items: loc.items, note: '' };
+      if (!res.items.length) { if (!ui.foodUnknown.length) toast('Darin habe ich kein Essen erkannt.'); return; }
+    }
     if (!res.items.length) { toast(res.note || 'Darin habe ich kein Essen erkannt.'); return; }
     const date = ui.foodDate || todayISO();
     const now = new Date();
@@ -7357,13 +7683,30 @@ function aiKeyForm() {
       <li>Unter <strong>Billing</strong> etwas Guthaben aufladen (z. B. 5 €).</li>
       <li>Unter <strong>API Keys</strong> einen Schlüssel erstellen und hier einfügen.</li>
     </ol>
-    <p class="hint" style="margin-bottom:0">Der Schlüssel bleibt nur auf diesem Gerät – er wird weder exportiert noch synchronisiert. Ein Essens-Eintrag kostet meist unter 1 Cent, eine Coach-Nachricht ein paar Cent.</p>`;
+    <p class="hint" style="margin-bottom:0">Der Schlüssel bleibt nur auf diesem Gerät – er wird weder exportiert noch synchronisiert.</p>`;
+}
+const COACH_STARTERS = ['Warum werde ich nicht breiter?', 'Was soll ich heute noch essen?', 'Wie läuft mein Training bisher?', 'Wie trainiere ich klug an zwei Tagen hintereinander?'];
+/* Kostenlos: Frage + alle App-Daten in die Zwischenablage, dann Claude öffnen (eigenes Claude-Konto) */
+function coachPrompt(q) {
+  return COACH_SYSTEM.replace('Du bist der persönliche KI-Coach in der Trainings-App "Muskelplan".', 'Du bist mein persönlicher Coach. Ich nutze die Trainings-App "Muskelplan" und gebe dir unten meine Daten daraus.')
+    .replace('Unten folgen die aktuellen Daten des Nutzers aus der App.', 'Unten folgen meine aktuellen Daten aus der App.')
+    + '\n\n# Meine Daten\n' + coachContext() + '\n\n# Meine Frage\n' + q;
+}
+function viewCoachFree() {
+  return `${pageHead('Coach', 'Frag Claude – kostenlos')}
+  <div class="card"><h2>Frag Claude</h2>
+    <p style="margin-top:0">Schreib oder sag deine Frage. Die App packt sie zusammen mit deinem Plan, deinen Trainings, deinem Gewicht und deinem Essen in die Zwischenablage und öffnet Claude. Dort nur noch <strong>einfügen und senden</strong> – mit deinem normalen Claude-Konto, ohne Zusatzkosten.</p>
+    <div class="row" style="gap:6px;margin-bottom:10px">${COACH_STARTERS.map(q => `<button type="button" class="chip-btn" data-action="coach-fill" data-v="${esc(q)}">${esc(q)}</button>`).join('')}</div>
+    <div class="field"><label for="coachIn">Deine Frage</label><textarea id="coachIn" data-aidraft="coachIn" placeholder="z. B. „Was soll ich heute Abend noch essen?“">${esc(ui.aiDraft.coachIn || '')}</textarea></div>
+    <div class="row between" style="gap:8px">${micBtn('coachIn') || '<span></span>'}<button type="button" class="btn primary" data-action="coach-copy">${icon('send')} Kopieren & Claude öffnen</button></div>
+    ${ui.coachPromptShow ? `<div class="field" style="margin-top:12px"><label for="coachOut">Kopieren hat nicht geklappt – markiere den Text und kopiere ihn selbst:</label><textarea id="coachOut" readonly rows="6">${esc(ui.coachPromptShow)}</textarea></div>` : ''}
+  </div>
+  <p class="hint" style="margin:0 6px 16px">Tipp: Antwortet Claude mit Änderungen am Plan, stellst du sie hier in der App ein (Profil, Ernährung → Einstellungen, Heute → Tagesform).</p>`;
 }
 function viewCoach() {
-  if (!aiKey()) return `${pageHead('Coach', 'Deine KI')}
-    <div class="card"><h2>KI-Coach verbinden</h2><p>Frag den Coach alles zu Training, Ernährung und Fortschritt – er kennt deinen Plan, deine Trainings, dein Gewicht und was du gegessen hast. Außerdem kannst du dein Essen per Sprache eintragen.</p>${aiKeyForm()}</div>`;
+  if (!aiKey()) return viewCoachFree();
   const h = coachHistory();
-  const starters = ['Warum werde ich nicht breiter?', 'Was soll ich heute noch essen?', 'Wie läuft mein Training bisher?', 'Wie trainiere ich klug an zwei Tagen hintereinander?'];
+  const starters = COACH_STARTERS;
   return `${pageHead('Coach', 'Deine KI', h.length ? `<button type="button" class="btn sm ghost" data-action="coach-clear">Neu starten</button>` : '')}
   <div class="chat" id="chat">
     ${h.length ? '' : `<div class="card"><p style="margin-top:0">Hi! Ich kenne deinen Plan, deine Trainings, dein Gewicht und dein Essen. Frag mich einfach.</p><div class="row" style="gap:6px">${starters.map(q => `<button type="button" class="chip-btn" data-action="coach-ask" data-v="${esc(q)}">${esc(q)}</button>`).join('')}</div></div>`}
@@ -7419,9 +7762,9 @@ async function coachSend(q) {
 function scrollChat() { requestAnimationFrame(() => { const c = document.getElementById('chat'); if (c && ui.tab === 'coach') window.scrollTo(0, document.body.scrollHeight); }); }
 function aiProfileCard() {
   const has = !!aiKey();
-  return `<div class="card"><h2>KI-Coach</h2>${has
-    ? `<p style="margin-top:0">Verbunden ✓ – Coach und Essens-Eintrag per Sprache sind aktiv.</p><div class="row" style="gap:8px"><button type="button" class="btn soft" data-action="tab" data-tab="coach">${icon('chat')} Zum Coach</button><button type="button" class="btn ghost" data-action="ai-key-del">Schlüssel entfernen</button></div>`
-    : `<p style="margin-top:0">Frag eine KI zu deinem Training und trag Essen per Sprache ein.</p>${aiKeyForm()}`}</div>`;
+  return `<details class="card fold" data-details="aiOpen" ${ui.aiOpen ? 'open' : ''}><summary><div><h2>Eigener API-Schlüssel</h2><div class="card-sub">${has ? 'Verbunden ✓ – Chat direkt in der App' : 'Optional und kostenpflichtig – nicht nötig'}</div></div>${icon('chev', 'chev')}</summary><div class="fold-body">${has
+    ? `<p style="margin-top:0">Der Coach antwortet direkt in der App, und Essen wird von der KI statt der eingebauten Liste berechnet. Jede Anfrage kostet ein paar Cent über dein Anthropic-Guthaben.</p><div class="row" style="gap:8px"><button type="button" class="btn soft" data-action="tab" data-tab="coach">${icon('chat')} Zum Coach</button><button type="button" class="btn ghost" data-action="ai-key-del">Schlüssel entfernen</button></div>`
+    : `<p style="margin-top:0">Brauchst du nicht: Essen-Eintragen und „Frag Claude“ funktionieren kostenlos. Nur wer den Chat direkt in der App will, kann hier einen bezahlten Schlüssel hinterlegen.</p>${aiKeyForm()}`}</div></details>`;
 }
 
 /* =====================================================================
@@ -7717,14 +8060,43 @@ const ACTIONS = {
   'food-day': el => { const d = shiftISO(ui.foodDate || todayISO(), Number(el.dataset.d)); ui.foodDate = d >= todayISO() ? null : d; render(); },
   'food-del': el => { const f = state.food.find(x => x.id === el.dataset.id); if (!f) return; f.del = true; f.items = []; save(); render(); toast('Eintrag gelöscht.'); },
   'coach-send': () => coachSend(),
+  'coach-fill': el => { ui.aiDraft.coachIn = el.dataset.v; const f = $('#coachIn'); if (f) { f.value = el.dataset.v; f.focus(); } },
+  'coach-copy': () => {
+    const f = $('#coachIn');
+    const q = String((f ? f.value : ui.aiDraft.coachIn) || '').trim();
+    if (!q) { toast('Schreib oder sag zuerst deine Frage.'); return; }
+    stopMic();
+    const text = coachPrompt(q);
+    const fail = () => { ui.coachPromptShow = text; render(); const o = $('#coachOut'); if (o) { o.focus(); o.select(); } };
+    let p = null;
+    try { p = navigator.clipboard && navigator.clipboard.writeText(text); } catch (e) { p = null; }
+    if (!p) { fail(); return; }
+    ui.coachPromptShow = '';
+    p.then(() => toast('Kopiert – in Claude einfügen und senden.', 5000)).catch(fail);
+    window.open('https://claude.ai/new', '_blank', 'noopener');
+  },
+  'cf-new': el => { ui.cfName = el.dataset.v.charAt(0).toUpperCase() + el.dataset.v.slice(1); ui.cfOpen = true; render(); const g = $('#cfG'); if (g) { g.closest('details').scrollIntoView({ block: 'center' }); $('#cfK').focus(); } },
+  'cf-dismiss': () => { ui.foodUnknown = []; render(); },
+  'cf-add': () => {
+    const name = String(($('#cfName') || {}).value || '').trim().slice(0, 60);
+    const n = id => Math.max(0, Math.round(parseNum(($('#' + id) || {}).value) || 0));
+    if (!name) { toast('Gib dem Lebensmittel einen Namen.'); return; }
+    if (!n('cfK') && !n('cfP')) { toast('Trag mindestens die Kalorien ein.'); return; }
+    state.customFoods = state.customFoods || [];
+    state.customFoods.filter(c => !c.del && c.name.toLowerCase() === name.toLowerCase()).forEach(c => { c.del = true; });
+    state.customFoods.push({ id: 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name, grams: n('cfG'), kcal: n('cfK'), protein: n('cfP'), carbs: n('cfC'), fat: n('cfF') });
+    ui.cfName = ''; ui.foodUnknown = (ui.foodUnknown || []).filter(u => u.toLowerCase() !== name.toLowerCase());
+    ui.aiDraft.foodIn = '1 ' + name; save(); render(); toast(`„${name}“ gespeichert – tipp auf „Eintragen“, um es zu zählen.`, 5000);
+  },
+  'cf-del': el => { const c = (state.customFoods || []).find(x => x.id === el.dataset.id); if (!c) return; c.del = true; save(); render(); toast('Gelöscht.'); },
   'coach-ask': el => coachSend(el.dataset.v),
   'coach-clear': () => { confirmDialog({ title: 'Chat neu starten?', text: 'Der bisherige Verlauf mit dem Coach wird gelöscht.', ok: 'Neu starten' }).then(ok => { if (ok) { saveCoachHistory([]); render(); } }); },
   'ai-key-save': () => {
     const v = (($('#aiKeyIn') || {}).value || '').trim();
     if (!/^sk-ant-[\w-]{20,}$/.test(v)) { toast('Das sieht nicht wie ein API-Schlüssel aus (beginnt mit „sk-ant-“).'); return; }
-    setAiKey(v); render(); toast('KI-Coach verbunden.');
+    setAiKey(v); render(); toast('Schlüssel gespeichert.');
   },
-  'ai-key-del': () => { confirmDialog({ title: 'Schlüssel entfernen?', text: 'Coach und Essens-Eintrag per Sprache sind dann aus. Deine Einträge bleiben erhalten.', ok: 'Entfernen' }).then(ok => { if (ok) { setAiKey(''); render(); } }); },
+  'ai-key-del': () => { confirmDialog({ title: 'Schlüssel entfernen?', text: 'Der Coach läuft dann wieder kostenlos über „Frag Claude“, Essen über die eingebaute Liste. Deine Einträge bleiben erhalten.', ok: 'Entfernen' }).then(ok => { if (ok) { setAiKey(''); render(); } }); },
   tab: el => { closeDialog(); ui.onboarding = null; go(el.dataset.tab); },
   'start-onboarding': () => { ui.onboarding = state.profile ? newOnboarding(true) : restoreOnboarding(); render(); },
   'edit-profile': el => {
