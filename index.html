@@ -7547,6 +7547,7 @@ function foodCard(r) {
       <textarea id="foodIn" data-aidraft="foodIn" placeholder="z. B. „Zwei Brötchen mit Käse, ein Glas Milch und eine Banane“ oder „200 g Hähnchen mit Reis“" ${ui.foodBusy ? 'disabled' : ''}>${esc(ui.aiDraft.foodIn || '')}</textarea>
       <div class="hint">${SpeechRec ? 'Tippe auf „Sprechen“ oder schreib es auf.' : 'Tipp: Nutze das Mikrofon auf deiner Tastatur zum Diktieren.'} Mengen wie „200 g“, „2 Scheiben“ oder „ein Glas“ machen es genauer – ohne Menge nimmt die App eine übliche Portion.</div></div>
     <div class="row" style="gap:8px">${micBtn('foodIn')}<button type="button" class="btn primary" data-action="food-add" ${ui.foodBusy ? 'disabled' : ''}>${ui.foodBusy ? 'Rechne …' : icon('plus') + ' Eintragen'}</button></div>
+    <p class="hint" style="margin:10px 0 0">Lieber erzählen und Claude rechnen lassen? <a href="${COACH_ARTIFACT}" target="_blank" rel="noopener"><strong>Coach-Seite öffnen</strong></a> – ohne eigene Lebensmittel anlegen.</p>
     ${(ui.foodUnknown || []).length ? `<div class="notice warn" style="margin-top:12px"><strong>Nicht erkannt: ${ui.foodUnknown.map(u => '„' + esc(u) + '“').join(', ')}</strong>Leg es einmal als eigenes Lebensmittel an – ab dann erkennt die App es immer. Die Werte stehen meist auf der Packung.
       <div class="row" style="gap:6px;margin-top:8px">${ui.foodUnknown.map(u => `<button type="button" class="btn sm soft" data-action="cf-new" data-v="${esc(u)}">${icon('plus')} ${esc(u)}</button>`).join('')}<button type="button" class="btn sm ghost" data-action="cf-dismiss">Ignorieren</button></div></div>` : ''}
     ${entries.length ? `<ul class="food-list">${entries.slice().reverse().map(f => `<li>
@@ -7685,6 +7686,7 @@ function aiKeyForm() {
     </ol>
     <p class="hint" style="margin-bottom:0">Der Schlüssel bleibt nur auf diesem Gerät – er wird weder exportiert noch synchronisiert.</p>`;
 }
+const COACH_ARTIFACT = 'https://claude.ai/artifact/PghMsuURmpdDhZBMG1Z3TL';
 const COACH_STARTERS = ['Warum werde ich nicht breiter?', 'Was soll ich heute noch essen?', 'Wie läuft mein Training bisher?', 'Wie trainiere ich klug an zwei Tagen hintereinander?'];
 /* Kostenlos: Frage + alle App-Daten in die Zwischenablage, dann Claude öffnen (eigenes Claude-Konto) */
 function coachPrompt(q) {
@@ -7694,7 +7696,12 @@ function coachPrompt(q) {
 }
 function viewCoachFree() {
   return `${pageHead('Coach', 'Frag Claude – kostenlos')}
-  <div class="card"><h2>Frag Claude</h2>
+  <div class="card"><h2>Coach-Seite mit Claude</h2>
+    <p style="margin-top:0">Deine eigene Seite auf claude.ai: Essen einfach erzählen – Claude rechnet Kalorien und Makros aus, auch Mensa-Essen und alles, was die App nicht kennt. Dazu ein Chat mit deinem Coach. Läuft über dein Claude-Konto, ohne Zusatzkosten.</p>
+    <div class="row" style="gap:8px"><a class="btn primary" href="${COACH_ARTIFACT}" target="_blank" rel="noopener">${icon('chat')} Coach öffnen</a><button type="button" class="btn soft" data-action="coach-data">Daten kopieren</button></div>
+    <p class="hint" style="margin-bottom:0">„Daten kopieren“ und auf der Coach-Seite unter <strong>Ziele & Daten aus der App</strong> einfügen – dann kennt der Coach deinen Plan, deine Trainings, dein Gewicht und deine Kalorienziele. Ab und zu wiederholen, damit er aktuell bleibt.</p>
+  </div>
+  <div class="card"><h2>Oder: Frage in den Claude-Chat kopieren</h2>
     <p style="margin-top:0">Schreib oder sag deine Frage. Die App packt sie zusammen mit deinem Plan, deinen Trainings, deinem Gewicht und deinem Essen in die Zwischenablage und öffnet Claude. Dort nur noch <strong>einfügen und senden</strong> – mit deinem normalen Claude-Konto, ohne Zusatzkosten.</p>
     <div class="row" style="gap:6px;margin-bottom:10px">${COACH_STARTERS.map(q => `<button type="button" class="chip-btn" data-action="coach-fill" data-v="${esc(q)}">${esc(q)}</button>`).join('')}</div>
     <div class="field"><label for="coachIn">Deine Frage</label><textarea id="coachIn" data-aidraft="coachIn" placeholder="z. B. „Was soll ich heute Abend noch essen?“">${esc(ui.aiDraft.coachIn || '')}</textarea></div>
@@ -8060,6 +8067,14 @@ const ACTIONS = {
   'food-day': el => { const d = shiftISO(ui.foodDate || todayISO(), Number(el.dataset.d)); ui.foodDate = d >= todayISO() ? null : d; render(); },
   'food-del': el => { const f = state.food.find(x => x.id === el.dataset.id); if (!f) return; f.del = true; f.items = []; save(); render(); toast('Eintrag gelöscht.'); },
   'coach-send': () => coachSend(),
+  'coach-data': () => {
+    const text = coachContext();
+    let p = null;
+    try { p = navigator.clipboard && navigator.clipboard.writeText(text); } catch (e) { p = null; }
+    const fail = () => { ui.coachPromptShow = text; render(); const o = $('#coachOut'); if (o) { o.focus(); o.select(); } };
+    if (!p) { fail(); return; }
+    p.then(() => toast('Kopiert – auf der Coach-Seite unter „Ziele & Daten aus der App“ einfügen.', 5000)).catch(fail);
+  },
   'coach-fill': el => { ui.aiDraft.coachIn = el.dataset.v; const f = $('#coachIn'); if (f) { f.value = el.dataset.v; f.focus(); } },
   'coach-copy': () => {
     const f = $('#coachIn');
