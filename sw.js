@@ -3,9 +3,9 @@
    Übrige Dateien (Manifest, Symbole): Cache zuerst.
    Trainingsdaten liegen NICHT hier, sondern im localStorage der Seite. */
 'use strict';
-const CACHE = 'muskelplan-v14';
+const CACHE = 'muskelplan-v15';
 const PAGE = './index.html';
-const ASSETS = [PAGE, './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-maskable-512.png', './apple-touch-icon.png'];
+const ASSETS = [PAGE, './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-maskable-512.png', './apple-touch-icon.png', './bg-wide.webp', './bg-tall.webp'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
