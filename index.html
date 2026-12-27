@@ -1148,6 +1148,9 @@ main.enter > * { animation:rise .34s var(--ease) both; }
   .timer-bar { flex-wrap:wrap; } .timer-bar .t-time { flex:1; } .timer-bar .t-label { order:1; flex:1 0 100%; }
 }
 dialog .stat-grid { padding-top:8px; }
+.own-link { width:100%; margin:0 0 12px; }
+.own-sum { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px 12px; margin:20px 0 8px; } .own-sum + .notice { margin:8px 0; }
+#ownOut .notice p { margin:0; } #ownOut .notice p + p { margin-top:8px; }
 .focus-dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--accent); margin-left:8px; vertical-align:1px; }
 @media (min-width:1180px) { .year text { font-size:9px; } }
 </style>
@@ -4812,6 +4815,29 @@ function testExtras(errors) {
   const e = freeEntry('curl-db', 0, eq);
   if (!(e.sets >= 2 && e.repRange && e.restSec && e.rir >= 0)) E('Eintrag für freie Übung');
 }
+/* Muskeln selbst wählen: jede Auswahl ergibt ein passendes Workout in der Zeit */
+function testOwn(errors, full) {
+  const E = m => { if (errors.length < 60) errors.push('Eigene Auswahl: ' + m); };
+  const base = deepClone(EQUIPMENT_PROFILE), ids = OWN_GROUPS.map(g => g.id);
+  if (TRACKED.some(m => !OWN_GROUPS.some(g => g.m.includes(m)))) E('Ein Muskel fehlt in der Auswahl');
+  if (!ownWorkout(['hamstrings'], { T: 60, eq: base, injuries: [], prefs: { ex: {} } }).entries.some(e => e.exId.startsWith('rdl'))) E('Beine hinten ohne Rumänisches Kreuzheben');
+  const picks = ids.map(x => [x]).concat(OWN_SETS.map(s => s.g), [ids, ['chest', 'biceps'], ['back', 'quads', 'abs']]);
+  if (full) ids.forEach((a, i) => ids.slice(i + 1).forEach(b => picks.push([a, b])));
+  [base, HOME_EQUIPMENT].forEach(eq => (full ? SESSION_OPTIONS : [30, 60, 90]).forEach(T => [[], ['shoulder', 'knee']].forEach(inj => [false, true].forEach(deload => picks.forEach(g => {
+    const M = ownGroups(g).flatMap(x => x.m), r = ownWorkout(g, { T, eq, injuries: inj, prefs: { ex: {} }, deload, tired: T === 60 ? [M[0]] : [] });
+    const tag = `${g.join('+')} ${T} Min ${eq === base ? 'Kraftraum' : 'zuhause'}${inj.length ? ' mit Beschwerden' : ''}${deload ? ' Erholung' : ''}`, ex = r.entries.map(e => EX[e.exId]);
+    if (new Set(ex.map(x => x.id)).size !== ex.length) E(tag + ': Übung doppelt');
+    if (ex.some(x => !allowedInGenerator(x.id, { eq, injuries: inj }))) E(tag + ': unpassende Übung');
+    if (ex.some(x => !M.includes(x.primary[0]))) E(tag + ': fremder Muskel');
+    if (dayMinutes(r) > T + 0.5) E(tag + ': zu lang');
+    if (r.entries.some(e => e.sets < 2 || e.sets > 4) || M.some(m => directSetsInDay(r, m) > 10)) E(tag + ': Satzzahl');
+    ownGroups(g).forEach(x => { if (!ex.some(q => x.m.includes(q.primary[0])) && !r.none.includes(x) && !r.noTime.includes(x)) E(`${tag}: ${x.l} fehlt ohne Hinweis`); });
+    if (!inj.length && eq === base && r.none.length) E(`${tag}: keine Übung für ${r.none.map(x => x.l)}`);
+    if (!inj.length && T >= 60 && g.length <= 5 && r.noTime.length) E(`${tag}: ${r.noTime.map(x => x.l)} ausgelassen`);
+    r.entries.forEach(e => { if (e.superset && r.entries.filter(x => x.superset === e.superset).length !== 2) E(tag + ': Supersatz ohne Partner'); });
+    if (!deload && T === 60 && r.entries.some(e => EX[e.exId].primary.includes(M[0]) && !e.ease)) E(tag + ': müder Muskel nicht lockerer');
+  })))));
+}
 /* Vorlieben und persönliche Kraftkurve */
 function testPrefsCurve(errors) {
   const E = m => errors.push('Vorlieben/Kraftkurve: ' + m);
@@ -5012,7 +5038,7 @@ function runSelfTest(opts = {}) {
     checkPlan(plan, profile, deepClone(base), true, errors, `[Meso ${L} Wochen]`);
   });
   testProgression(errors); testPlates(errors); testInjuryFilter(errors); testEquipmentOnly(errors);
-  testWorkoutHelpers(errors); testPrefsCurve(errors); testExtras(errors);
+  testWorkoutHelpers(errors); testPrefsCurve(errors); testExtras(errors); if (!boot) testOwn(errors, full);
   if (!boot) { testSwapRules(errors, swapPlans); testTimePerDay(errors); }
   if (typeof testExportImport === 'function') testExportImport(errors);
   if (typeof testSyncMerge === 'function') testSyncMerge(errors);
@@ -5968,7 +5994,7 @@ function readiness(day) {
 function scheduleAhead(plan, from = new Date()) {
   if (!plan) return [];
   const p = state.profile || {}, fx = fixedGymDays(p), sd = sportDays(p.extraSport), out = [];
-  const trainedToday = state.logs.some(l => localDay(l.date) === localISO(from) && !l.free);
+  const trainedToday = state.logs.some(l => localDay(l.date) === localISO(from) && (!l.free || l.own));
   let d = addDays(from, trainedToday ? 1 : 0), prev = null;
   const list = [];
   plan.weeks.forEach((wk, w) => wk.days.forEach((day, di) => { const k = sessionKey(w, di); if (!(plan.done || {})[k] && !(plan.skipped || {})[k]) list.push({ wk, w, day, di }); }));
@@ -6367,7 +6393,7 @@ function calendarHtml(plan) {
   for (let i = 0; i < rows * 7; i++) {
     const d = addDays(start, i), iso = localISO(d), out = d.getMonth() !== m, wd = i % 7;
     const done = state.logs.filter(l => localDay(l.date) === iso), pl = iso >= today ? ahead.filter(a => a.date === iso) : [];
-    const ev = done.map(l => `<span class="ev done" title="${esc(l.dayName || 'Training')}"><span class="sr-only">${esc(l.dayName || 'Training')}, erledigt</span><span aria-hidden="true">${esc(shortDay(l.dayName))}</span></span>`).concat(
+    const ev = done.map(l => `<span class="ev done" title="${esc(l.dayName || 'Training')}"><span class="sr-only">${esc(l.dayName || 'Training')}, erledigt</span><span aria-hidden="true">${esc(l.free ? 'Extra' : shortDay(l.dayName))}</span></span>`).concat(
       pl.map(a => `<span class="ev" title="${esc(a.day.name)}${a.deload ? ' (Erholung)' : ''}"><span class="sr-only">${esc(a.day.name)}, geplant</span><span aria-hidden="true">${esc(shortDay(a.day.name, a.day.type))}</span></span>`),
       iso >= today && sp && sd.match === wd ? [`<span class="ev sp">Spiel</span>`] : iso >= today && sp && sd.train.includes(wd) ? [`<span class="ev sp" title="${esc(sp.name)}"><span class="sr-only">${esc(sp.name)}</span><span class="ev-i" aria-hidden="true">${icon('sport')}</span></span>`] : []).join('');
     cells += `<div class="c ${out ? 'out' : ''} ${iso < today ? 'past' : ''} ${done.length ? 'has' : ''} ${iso === today ? 'today' : ''}">${d.getDate()}${out ? '' : ev}</div>`;
@@ -6966,8 +6992,10 @@ function timeText(t) {
   return `Mehr Sätze bringen heute kaum zusätzlich – du bist in ca. ${t.to} Min fertig${t.rest === 'normal' || t.ssTo < t.ssFrom ? ', mit etwas ruhigeren Pausen' : ''}.`;
 }
 function extraCard() {
-  return `<div class="card soft extra-card" data-fill style="--o:8"><div class="card-head"><div><h2>Extra-Training</h2><div class="card-sub">Kurz etwas zusätzlich – außerhalb des Plans</div></div></div>
-    <div class="preset-row">${Object.entries(EXTRA_PRESETS).map(([k, v]) => `<button type="button" class="btn sm" data-action="extra-open" data-id="${k}">${esc(v.label)}</button>`).join('')}<button type="button" class="btn sm" data-action="extra-open">Eigene Auswahl …</button></div></div>`;
+  return `<div class="card soft extra-card" data-fill style="--o:8"><div class="card-head"><div><h2>Eigenes Training</h2><div class="card-sub">Außerhalb des Plans, landet aber im Verlauf</div></div></div>
+    <button type="button" class="btn primary block" data-action="own-open" style="margin-bottom:12px">Muskeln selbst wählen</button>
+    <p class="small muted" style="margin:0 0 8px">Oder ein kurzes Extra:</p>
+    <div class="preset-row">${Object.entries(EXTRA_PRESETS).map(([k, v]) => `<button type="button" class="btn sm" data-action="extra-open" data-id="${k}">${esc(v.label)}</button>`).join('')}<button type="button" class="btn sm" data-action="extra-open">Übungen wählen …</button></div></div>`;
 }
 /* iPhone im Safari-Tab: Daten können nach 7 Tagen ohne Besuch gelöscht werden → Home-Bildschirm empfehlen */
 function installHint() {
@@ -7042,7 +7070,8 @@ function viewToday() {
           <label class="sr-only" for="pickSess">Andere Einheit wählen</label>
           <select id="pickSess" style="width:auto;max-width:62%;min-height:40px;font-size:var(--fs-14);padding:8px 12px"><option value="">Andere Einheit …</option>
           <optgroup label="Woche ${nx.week + 1}">${wk.days.map((d, i) => { const k = sessionKey(nx.week, i), dn = plan.done[k], sk = (plan.skipped || {})[k]; return `<option value="${dn ? 'again:' : ''}${nx.week}-${i}" ${i === nx.day ? 'selected' : ''}>${esc(d.name)}${dn ? ' – nochmal als Extra' : sk ? ' (ausgelassen)' : ''}</option>`; }).join('')}</optgroup>
-          <optgroup label="Außerhalb des Plans"><option value="free">Freies Training / Extra …</option></optgroup></select></div>
+          <optgroup label="Außerhalb des Plans"><option value="own">Muskeln selbst wählen …</option><option value="free">Einzelne Übungen wählen …</option></optgroup></select></div>
+        <button type="button" class="btn sm own-link" data-action="own-open">Lieber Muskeln selbst wählen</button>
         <div class="toggle2" role="radiogroup" aria-label="Wo trainierst du heute?" style="margin:0 0 12px">
           <label><input type="radio" name="place" value="gym" data-place="1" ${home ? '' : 'checked'}><span>${icon('dumbbell')} Kraftraum</span></label>
           <label><input type="radio" name="place" value="home" data-place="1" ${home ? 'checked' : ''}><span>${icon('home')} Zuhause</span></label>
@@ -7353,31 +7382,34 @@ function freeSubstitute(id, eq, used, pattern) {
   return ids.find(x => EX[x] && !used.has(x) && allowedForSwap(x, eq, inj));
 }
 /* patterns (optional): Bewegungsmuster je Übung, z. B. aus einer Plan-Einheit – für passendere Heimvarianten */
-function startFreeWorkout(ids, name, patterns, setsOf) {
+/* own (optional): fertig zusammengestelltes Workout { entries, eq, T, compact, warmMin, coolMin } aus „Muskeln selbst wählen“ */
+function startFreeWorkout(ids, name, patterns, setsOf, own) {
   if (state.active) { toast('Es läuft schon ein Training – Übungen kannst du dort mit „+ Übung“ dazunehmen.'); return; }
   if (!ids.length) { toast('Bitte mindestens eine Übung wählen.'); return; }
-  const eq = pickerEq(), home = eq === HOME_EQUIPMENT, plan = state.plan, nx = plan ? nextSession(plan) : null, dl = freeDeload();
+  const eq = own ? own.eq : pickerEq(), home = eq === HOME_EQUIPMENT, plan = state.plan, nx = plan ? nextSession(plan) : null, dl = freeDeload();
   const inj = todayRestrictions().inj, used = new Set();
   let swapped = 0;
-  ids = ids.map((id, k) => {
+  if (!own) ids = ids.map((id, k) => {
     if (!EX[id]) return null;
     const pick = allowedForSwap(id, eq, inj) && !used.has(id) ? id : freeSubstitute(id, eq, used, patterns && patterns[k]);
     if (pick) { used.add(pick); if (pick !== id) swapped++; }
     return pick;
   }).filter(Boolean);
   if (!ids.length) { toast('Mit dem Equipment hier passt keine dieser Übungen.'); return; }
-  const exs = ids.map((id, k) => makeActiveExercise(freeEntry(id, k, eq, (setsOf && setsOf[id]) || null, dl), dl, eq));
+  const exs = own ? own.entries.map(e => makeActiveExercise(e, dl, eq)) : ids.map((id, k) => makeActiveExercise(freeEntry(id, k, eq, (setsOf && setsOf[id]) || null, dl), dl, eq));
   const compound = ids.some(id => EX[id].category === 'compound');
   const types = new Set(ids.map(id => regionOf(EX[id])));
   const pseudo = { type: types.size > 1 ? 'FB' : types.has('lower') ? 'LO' : 'UP', entries: ids.map(id => ({ exId: id, sets: 3 })) };
-  let warmup = [];
-  try { if (compound) warmup = warmupFor(pseudo, eq, state.profile || {}, 30); } catch (e) { warmup = []; }
+  let warmup = [], cooldown = [];
+  try { if (compound || own) warmup = warmupFor(Object.assign(pseudo, own && own.compact ? { compact: true } : {}), eq, Object.assign({}, state.profile, { injuries: inj }), own ? own.T : 30); if (!compound) warmup = warmup.filter(i => i.phase !== 'sets'); } catch (e) { warmup = []; }
+  try { if (own) cooldown = cooldownFor(own, eq, Object.assign({}, state.profile, { injuries: inj }), own.T); } catch (e) { cooldown = []; }
   state.active = {
     id: uidGen('l'), startedAt: new Date().toISOString(), planId: null, free: true, blockIndex: plan ? plan.blockIndex : 0,
     week: nx ? nx.week : 0, day: null, dayName: name || 'Freies Training', deload: dl, notes: '',
-    warmup, cooldown: [], warmMin: compound ? 4 : 0, coolMin: 0, wcDone: {}, prevention: [], power: [], compact: false, home, limits: null,
+    warmup, cooldown, warmMin: own ? own.warmMin : compound ? 4 : 0, coolMin: own ? own.coolMin : 0, wcDone: {}, prevention: [], power: [], compact: !!(own && own.compact), home, limits: null,
     focus: null, skipAsked: true, powerOmitted: false, exercises: exs
   };
+  if (own && own.entries.reduce((n, e) => n + e.sets, 0) >= 10) state.active.own = true; // ganze Einheit: im Kalender geht es erst danach weiter
   ui.woView = 'focus'; ui.picker = null;
   closeDialog(); save(true); ensureAudio(); requestWakeLock(); go('heute'); render(); window.scrollTo(0, 0);
   if (swapped) toast(`${swapped === 1 ? '1 Übung' : swapped + ' Übungen'} durch ${home ? 'Heimvarianten' : 'passende Alternativen'} ersetzt.`);
@@ -7392,6 +7424,177 @@ function addToWorkout(ids) {
   if (add.length) { a.focus = 'x' + (a.exercises.length - add.length); ui.woView = 'focus'; }
   ui.picker = null; closeDialog(); save(); render(); window.scrollTo(0, 0);
   toast(add.length ? `${add.length === 1 ? 'Übung' : add.length + ' Übungen'} hinzugefügt.` : 'Diese Übungen sind schon dabei.');
+}
+/* ---------- Muskeln selbst wählen: Workout nach Wunsch ----------
+   Gewählte Muskelgruppen → Übungen, Sätze und Pausen passend zu Zeit, Ort, Equipment und Beschwerden.
+   Läuft wie Extra-Training außerhalb des Plans. */
+const OWN_GROUPS = [
+  { id: 'chest', l: 'Brust', m: ['chest'] }, { id: 'back', l: 'Rücken', m: ['lats', 'upperback'] },
+  { id: 'shoulders', l: 'Schultern', m: ['delts_side', 'delts_rear', 'delts_front'] },
+  { id: 'biceps', l: 'Bizeps', m: ['biceps'] }, { id: 'triceps', l: 'Trizeps', m: ['triceps'] }, { id: 'forearms', l: 'Unterarme', m: ['forearms'] },
+  { id: 'quads', l: 'Beine vorn', m: ['quads'] }, { id: 'hamstrings', l: 'Beine hinten', m: ['hamstrings'] },
+  { id: 'glutes', l: 'Gesäß', m: ['glutes'] }, { id: 'calves', l: 'Waden', m: ['calves'] }, { id: 'abs', l: 'Bauch', m: ['abs'] }
+];
+const OWN_SETS = [
+  { l: 'Push', g: ['chest', 'shoulders', 'triceps'] }, { l: 'Pull', g: ['back', 'biceps'] }, { l: 'Arme', g: ['biceps', 'triceps', 'forearms'] },
+  { l: 'Oberkörper', g: ['chest', 'back', 'shoulders', 'biceps', 'triceps'] }, { l: 'Beine', g: ['quads', 'hamstrings', 'glutes', 'calves'] }
+];
+const ownGroups = ids => OWN_GROUPS.filter(g => ids.includes(g.id));
+/* Name fürs Protokoll: passende Vorlage (Push, Beine …), sonst die Muskeln selbst */
+function ownName(ids) {
+  const p = OWN_SETS.find(s => s.g.length === ids.length && s.g.every(x => ids.includes(x))), n = ownGroups(ids).map(g => g.l);
+  return p ? p.l : n.length <= 3 ? n.join(' + ') : `${n.slice(0, 2).join(' + ')} + ${n.length - 2} weitere`;
+}
+/* Mögliche Übungen; o: { eq, injuries, skip, prefs } */
+function ownPool(ids, o) {
+  const gs = ownGroups(ids), M = new Set(gs.flatMap(g => g.m)), skip = (o.skip || []).filter(m => !M.has(m)); // ausdrücklich gewählt schlägt „heute auslassen“
+  const all = EXERCISES.filter(ex => ['compound', 'isolation'].includes(ex.category) && allowedInGenerator(ex.id, { eq: o.eq, injuries: o.injuries || [] }) && !isAvoided(o.prefs, ex.id) && !ex.primary.some(m => skip.includes(m)));
+  const pool = all.filter(ex => ex.primary.every(m => M.has(m) || (m === 'glutes' && ex.primary[0] === 'hamstrings'))); // Rumänisches Kreuzheben auch ohne „Gesäß“
+  gs.forEach(g => { if (!pool.some(ex => g.m.includes(ex.primary[0]))) pool.push(...all.filter(ex => g.m.includes(ex.primary[0]) && !pool.includes(ex))); });
+  return pool;
+}
+/* Eignung einer Übung (used: schon gewählte Übungen → möglichst andere Bewegungen) */
+function ownFit(ex, o, used = []) {
+  const pats = patternsOf(ex.id, true) || [], dup = used.some(id => (patternsOf(id, true) || []).some(p => pats.includes(p)));
+  return (isLiked(o.prefs, ex.id) ? 1.3 : 1) * (o.known && o.known.has(ex.id) ? 1.1 : 1) * (ex.lengthenedEmphasis ? 1.05 : 1) * (ex.category === 'compound' && BIG_MUSCLES.includes(ex.primary[0]) ? 1.25 : 1)
+    / (1 + 0.04 * Math.min(8, patRank(ex.id))) * (ex.unit === 's' ? 0.7 : 1) * (dup ? (pats.includes('traps') ? 0.05 : 0.55) : 1) * (pats.length ? 1 : 0.5) * (o.eq === HOME_EQUIPMENT ? HOME_QUALITY[ex.id] || 1 : 1);
+}
+/* o zusätzlich: { T, tired, deload, known } → { entries, estMin, warmMin, coolMin, compact, none, noTime } */
+function ownWorkout(ids, o) {
+  const T = o.T || 60, tired = o.tired || [], gs = ownGroups(ids), M = [...new Set(gs.flatMap(g => g.m))], pool = ownPool(ids, o);
+  const has = g => pool.some(ex => g.m.includes(ex.primary[0])), none = gs.filter(g => !has(g)), rank = g => Math.max(...g.m.map(m => MUSCLES[m].f)), want = gs.filter(has).sort((a, b) => rank(b) - rank(a)); // knappe Zeit: Bauch und Unterarme zuletzt
+  const maxN = Math.max(want.length, T <= 30 ? 4 : T <= 45 ? 5 : T <= 60 ? 6 : T <= 75 ? 7 : 8), maxS = o.deload ? 2 : 4;
+  const build = compact => {
+    const d = { warmMin: Math.max(4, warmupMinutes(T) - (compact ? 2 : 0)), coolMin: cooldownMinutes(T), compact: compact || undefined, entries: [] };
+    const used = () => d.entries.map(e => e.exId), fits = () => dayMinutes(d) <= T + 0.5;
+    const capsOK = () => { const v = computeVolume([d]); return M.every(m => directSetsInDay(d, m) <= (o.deload ? 5 : tired.includes(m) ? 3 : 10) && v[m] <= 13); };
+    const U = () => { const v = computeVolume([d]); return M.reduce((a, m) => a + MUSCLES[m].f * (tired.includes(m) ? 0.4 : 1) * Math.log(1 + v[m]), 0); };
+    const entry = ex => Object.assign(freeEntry(ex.id, d.entries.length, o.eq, 2, o.deload), { restSec: restFor(ex, !!compact) });
+    const covered = g => d.entries.some(e => g.m.includes(EX[e.exId].primary[0]));
+    // 1) Jede gewählte Gruppe bekommt zuerst eine Übung
+    const cover = () => want.filter(g => !covered(g)).forEach(g => {
+      const c = pool.filter(ex => g.m.includes(ex.primary[0]) && !used().includes(ex.id)).map(ex => ({ ex, s: ownFit(ex, o, used()) * MUSCLES[ex.primary[0]].f })).sort((a, b) => b.s - a.s);
+      for (const { ex } of c) { d.entries.push(entry(ex)); if (fits()) return; d.entries.pop(); }
+    });
+    // 2) Übrige Zeit dort einsetzen, wo ein Satz am meisten bringt
+    const grow = () => { for (let i = 0; i < 80; i++) {
+      const u0 = U(), t0 = dayMinutes(d);
+      let best = null, bestR = 1e-6;
+      const tryIt = (apply, undo, f) => { apply(); if (fits() && capsOK()) { const r = (U() - u0) / Math.max(0.25, dayMinutes(d) - t0) * f; if (r > bestR) { bestR = r; best = apply; } } undo(); };
+      d.entries.forEach(e => { if (e.sets < maxS) tryIt(() => { e.sets++; }, () => { e.sets--; }, e.sets < 3 ? 1.4 : 1); });
+      if (d.entries.length < maxN) pool.forEach(ex => {
+        if (d.entries.some(e => e.exId === ex.id || (EX[e.exId].primary[0] === ex.primary[0] && e.sets < Math.min(3, maxS)))) return;
+        const e = entry(ex); tryIt(() => { d.entries.push(e); }, () => { d.entries.pop(); }, ownFit(ex, o, used()));
+      });
+      if (!best) return;
+      best();
+    } };
+    cover(); grow();
+    // Knappe Zeit: kleine Muskeln im Supersatz, die gewonnene Zeit wieder füllen
+    for (let k = 0; k < 2 && (T <= 45 || want.some(g => !covered(g))) && pairOne(d); k++) { cover(); grow(); }
+    d.noTime = want.filter(g => !covered(g));
+    return d;
+  };
+  let d = build(T <= 30);
+  if (d.noTime.length && !d.compact) { const c = build(true); if (c.noTime.length < d.noTime.length) d = c; }
+  const vol = computeVolume([d]);
+  d.entries.sort((a, b) => BIG_MUSCLES.includes(EX[b.exId].primary[0]) - BIG_MUSCLES.includes(EX[a.exId].primary[0]) || vol[EX[b.exId].primary[0]] - vol[EX[a.exId].primary[0]]);
+  sortEntries(d);
+  d.entries.forEach(e => { if (!o.deload && EX[e.exId].primary.some(m => tired.includes(m))) { e.ease = 1; e.rir = Math.min(4, e.rir + 1); } });
+  return Object.assign(d, { none, estMin: Math.round(dayMinutes(d)) });
+}
+function ownOpts() {
+  const p = ui.own, r = todayRestrictions(), rec = state.restFull === todayISO() ? new Set() : recentMuscles();
+  return { T: p.T, eq: p.home ? HOME_EQUIPMENT : state.equipment, injuries: r.inj, skip: r.skip, prefs: state.prefs, known: historyIdSet(), deload: freeDeload(), tired: ownGroups(p.g).flatMap(g => g.m).filter(m => rec.has(m)) };
+}
+function openOwn() {
+  if (state.active) { toast('Es läuft schon ein Training. Beende es zuerst.'); return; }
+  const t = todayMinutes(state.dayLimits) || Number(state.profile && state.profile.sessionMin) || 60;
+  if (!ui.own) ui.own = { g: [] };
+  if (ui.own.base !== t) Object.assign(ui.own, { base: t, T: SESSION_OPTIONS.reduce((a, v) => (Math.abs(v - t) < Math.abs(a - t) ? v : a), 60) });
+  ui.own.home = pickerEq() === HOME_EQUIPMENT;
+  ownBuild();
+  const p = ui.own;
+  openDialog(`${closeBtn()}<h2 id="dlgTitle">Was willst du trainieren?</h2>
+    <p class="muted small" style="margin-top:0">Wähl deine Muskeln, die App stellt das Workout zusammen. Dein Plan bleibt, wie er ist.</p>
+    <div class="preset-row" id="ownSets">${ownSetsHtml()}</div>
+    <fieldset style="margin-top:16px"><legend>Muskelgruppen</legend><div class="seg">${OWN_GROUPS.map(g => `<label><input type="checkbox" data-own="g" value="${g.id}" ${p.g.includes(g.id) ? 'checked' : ''}><span>${esc(g.l)}</span></label>`).join('')}</div></fieldset>
+    <fieldset class="time-pick"><legend>Zeit in Minuten</legend><div class="seg time-seg" role="radiogroup" aria-label="Zeit in Minuten">${SESSION_OPTIONS.map(v => `<label><input type="radio" name="ownT" data-own="T" value="${v}" ${p.T === v ? 'checked' : ''}><span>${minLabel(v)}</span></label>`).join('')}</div></fieldset>
+    <div class="toggle2" role="radiogroup" aria-label="Wo trainierst du?" style="margin-top:16px"><label><input type="radio" name="ownPlace" data-own="place" value="gym" ${p.home ? '' : 'checked'}><span>${icon('dumbbell')} Kraftraum</span></label><label><input type="radio" name="ownPlace" data-own="place" value="home" ${p.home ? 'checked' : ''}><span>${icon('home')} Zuhause</span></label></div>
+    <div id="ownOut">${ownOutHtml()}</div>
+    <div class="dlg-actions"><button type="button" class="btn" data-action="dlg-close">Abbrechen</button><button type="button" class="btn primary" id="ownGo" data-action="own-start" ${p.res && p.res.entries.length ? '' : 'disabled'}>${icon('play')} Training starten</button></div>`);
+}
+function ownSetsHtml() {
+  const g = ui.own.g;
+  return OWN_SETS.map((s, i) => { const on = s.g.length === g.length && s.g.every(x => g.includes(x)); return `<button type="button" class="btn sm ${on ? 'primary' : ''}" data-action="own-set" data-v="${i}" aria-pressed="${on}">${s.l}</button>`; }).join('');
+}
+function ownBuild() { const p = ui.own; p.seen = {}; p.res = p.g.length ? ownWorkout(p.g, ownOpts()) : null; }
+/* Nur Vorschau und Knöpfe neu zeichnen: Auswahl, Fokus und Scrollposition bleiben */
+function ownRefresh(focus) {
+  const p = ui.own, out = document.getElementById('ownOut'), sets = document.getElementById('ownSets'), go = document.getElementById('ownGo');
+  if (!out) return;
+  const act = document.activeElement, fs = act && act.dataset.action === 'own-set' ? act.dataset.v : null;
+  out.innerHTML = ownOutHtml(); sets.innerHTML = ownSetsHtml(); go.disabled = !(p.res && p.res.entries.length);
+  document.querySelectorAll('[data-own="g"]').forEach(i => { i.checked = p.g.includes(i.value); });
+  const f = focus ? out.querySelector(focus) || go : fs != null ? sets.querySelector(`[data-v="${fs}"]`) : null;
+  if (f) f.focus({ preventScroll: true });
+}
+function ownOutHtml() {
+  const p = ui.own, d = p.res;
+  if (!d) return '<p class="muted" style="margin:16px 0 0">Tipp oben mindestens eine Muskelgruppe an.</p>';
+  const o = ownOpts(), names = gs => gs.map(g => g.l).join(', '), legs = p.g.some(id => ['quads', 'hamstrings', 'glutes', 'calves'].includes(id));
+  const s = state.profile && state.profile.extraSport, sd = sportDays(s), wd = todayWd(), notes = [];
+  const byInj = d.none.filter(g => ownPool([g.id], Object.assign({}, o, { injuries: [], prefs: { ex: {} } })).length), noEq = d.none.filter(g => !byInj.includes(g));
+  if (byInj.length) notes.push(`Für ${names(byInj)} gibt es wegen deiner Beschwerden oder ausgeschlossener Übungen gerade nichts Passendes.`);
+  if (noEq.length) notes.push(`Für ${names(noEq)} gibt es ${p.home ? 'zuhause' : 'mit deinem Equipment'} gerade keine passende Übung.`);
+  if (d.noTime.length) notes.push(`In ${minLabel(p.T)} Min bleibt keine Zeit für ${names(d.noTime)}. Nimm mehr Zeit oder weniger Muskeln.`);
+  if (o.deload) notes.push('Du bist in der Erholungswoche, deshalb sind es weniger Sätze.');
+  else if (d.entries.some(e => e.ease)) notes.push(`${muscleList(o.tired)} ${o.tired.length === 1 ? 'war' : 'waren'} gerade erst dran. Dort plant die App vorsichtiger, mit 1 Wiederholung mehr Luft.`);
+  if (legs && hasSport(s) && legBlocked(wd, sd)) notes.push(sd.match === wd ? 'Heute ist Spieltag. Heb dir die Beine lieber auf.' : `Morgen ist ${sd.match === (wd + 1) % 7 ? 'Spiel' : SPORTS[s.type].name}. Müde Beine könnten dich dort bremsen.`);
+  const est = Math.round(dayMinutes(d)), sets = d.entries.reduce((a, e) => a + e.sets, 0);
+  if (!o.deload && !d.edited && !d.noTime.length && !d.none.length && !o.tired.length && est < p.T - 12 && p.T <= 90) {
+    const v = computeVolume([d]);
+    notes.push(ownGroups(p.g).every(g => g.m.some(m => v[m] >= 8)) ? 'Mehr Sätze für diese Muskeln bringen in einer Einheit kaum noch etwas. Du bist also früher fertig.' : 'Mit den passenden Übungen bist du früher fertig.');
+  }
+  return `<div class="own-sum" aria-live="polite"><strong>${esc(ownName(p.g))}</strong><span class="muted">${d.entries.length ? `ca. ${est} Min · ${d.entries.length} ${d.entries.length === 1 ? 'Übung' : 'Übungen'} · ${nSets(sets)}` : 'Keine Übung übrig'}</span></div>
+    ${notes.length ? `<div class="notice info">${notes.map(n => `<p>${esc(n)}</p>`).join('')}</div>` : ''}
+    <ul class="ex-list">${d.entries.map((e, i) => { const ex = EX[e.exId], ss = e.superset ? d.entries.find(x => x.superset === e.superset) : null;
+    return `<li class="ex-li has-acts"><span class="ex-idx">${i + 1}</span><span class="ex-body"><span class="ex-name">${ss ? `<span class="ss-tag">Supersatz ${ss === e ? 'A' : 'B'}</span> ` : ''}${esc(ex.name)}</span><span class="ex-sub"><b>${e.sets} × ${e.repRange[0]}–${e.repRange[1]}</b> ${repLabel(ex)} · ${rirText(targetRIR(ex, e.rir, o.eq, o.deload, e.ease))}</span><span class="ex-sub">${esc(muscleList(ex.primary))}</span></span>${targetHtml(e, o.deload, o.eq)}
+      <span class="ex-acts"><button type="button" class="btn sm ghost" data-action="own-swap" data-x="${i}" aria-label="Andere Übung statt ${esc(ex.name)}">${icon('swap')} Andere</button><button type="button" class="btn sm ghost" data-action="own-del" data-x="${i}" aria-label="${esc(ex.name)} entfernen">${icon('x')} Entfernen</button></span></li>`; }).join('')}</ul>`;
+}
+const ownUnpair = (d, e) => { if (e.superset) { const s = e.superset; d.entries.forEach(x => { if (x.superset === s) x.superset = null; }); } };
+/* Nächstbeste Übung für denselben Muskel; sind alle durch, geht es von vorn los */
+function ownSwap(i) {
+  const p = ui.own, d = p.res, e = d && d.entries[i];
+  if (!e) return;
+  const o = ownOpts(), m = EX[e.exId].primary[0], used = d.entries.map(x => x.exId), k = m + i, seen = p.seen[k] = p.seen[k] || [];
+  if (!seen.includes(e.exId)) seen.push(e.exId);
+  // Gleiche Art zuerst, andere Bewegung als der Rest, keine schwere Langhantelübung ans Ende
+  const cur = EX[e.exId], rest = used.filter(id => id !== e.exId);
+  const c = ownPool(p.g, o).filter(ex => ex.primary[0] === m && !used.includes(ex.id) && (!isHeavy(ex) || isHeavy(cur) || (i === 0 && cur.category === 'compound')))
+    .sort((a, b) => (b.category === cur.category) - (a.category === cur.category) || ownFit(b, o, rest) - ownFit(a, o, rest));
+  if (!c.length) { toast(`Für ${MUSCLES[m].short} gibt es hier keine weitere Übung.`); return; }
+  let ex = c.find(x => !seen.includes(x.id));
+  if (!ex) { p.seen[k] = [e.exId]; ex = c[0]; }
+  const n = Object.assign(freeEntry(ex.id, i, o.eq, e.sets, o.deload), { restSec: restFor(ex, !!d.compact) });
+  if (!o.deload && ex.primary.some(x => o.tired.includes(x))) { n.ease = 1; n.rir = Math.min(4, n.rir + 1); }
+  const q = e.superset && d.entries.find(x => x !== e && x.superset === e.superset);
+  if (q && ex.category === 'isolation' && !ex.unilateral && ex.unit !== 's' && !ex.primary.some(x => EX[q.exId].primary.includes(x))) n.superset = e.superset; else ownUnpair(d, e);
+  d.entries[i] = n;
+  while (n.sets > 2 && dayMinutes(d) > p.T + 0.5) n.sets--;
+  ownRefresh(`[data-action="own-swap"][data-x="${i}"]`);
+}
+function ownDel(i) {
+  const d = ui.own.res, e = d && d.entries[i];
+  if (!e) return;
+  ownUnpair(d, e); d.entries.splice(i, 1); d.edited = true; d.noTime = []; ui.own.seen = {};
+  ownRefresh(`[data-action="own-del"][data-x="${Math.min(i, d.entries.length - 1)}"]`);
+}
+function ownStart() {
+  const p = ui.own, d = p && p.res;
+  if (!d || !d.entries.length) return;
+  startFreeWorkout(d.entries.map(e => e.exId), ownName(p.g), null, null, { entries: d.entries, eq: ownOpts().eq, T: p.T, compact: !!d.compact, warmMin: d.warmMin, coolMin: d.coolMin });
+  ui.own = null;
 }
 /* Auswahl-Dialog: Vorlagen (Bauch, Arme …) oder eigene Auswahl nach Muskel */
 function pickerHave(mode) {
@@ -8057,7 +8260,7 @@ function finishWorkout(force) {
   if ((a.power || []).length) log.power = a.power.filter((p, k) => (a.wcDone || {})['pow' + k]).map(p => ({ id: p.id, sets: p.sets, reps: p.reps }));
   if (a.limits) { log.limits = Object.assign({ home: !!a.limits.home, regions: a.limits.regions, muscles: a.limits.muscles }, a.limits.minutes ? { minutes: a.limits.minutes } : {}); state.dayLimits = null; } // Tagesform-Einschränkung ist damit verbraucht
   state.logs.push(log);
-  if (a.free) { log.free = true; log.planId = null; }
+  if (a.free) { log.free = true; log.planId = null; if (a.own && logSets(log) >= 10) log.own = true; }
   else if (state.plan && state.plan.id === a.planId) { const k = sessionKey(a.week, a.day); state.plan.done[k] = log.id; if (state.plan.skipped) delete state.plan.skipped[k]; }
   const coolLeft = (a.cooldown || []).filter((c, k) => !(a.wcDone || {})['cool' + k]);
   const omitted = a.exercises.filter(x => x.omitted).map(x => EX[x.exId].name).concat(a.powerOmitted ? ['Sprungkraft'] : []);
@@ -10215,7 +10418,7 @@ const ACTIONS = {
     const name = (l.dayName && l.dayName !== 'Freies Training' ? l.dayName.replace(/^Extra: /, '') : ids.slice(0, 2).map(id => EX[id].name.split(' (')[0]).join(' + ')).slice(0, 40);
     state.templates = state.templates || [];
     state.templates.push({ id: 't' + Date.now().toString(36), name, ids, sets: Object.fromEntries(l.exercises.map(x => [x.exId, (x.sets || []).length || 3])) });
-    save(); el.disabled = true; el.textContent = '✓ Gespeichert'; toast(`Vorlage „${name}“ gespeichert – zu finden unter Extra-Training.`);
+    save(); el.disabled = true; el.textContent = '✓ Gespeichert'; toast(`Vorlage „${name}“ gespeichert. Du findest sie unter „Eigenes Training“ bei „Übungen wählen …“.`);
   },
   'tpl-use': el => { const t = (state.templates || []).find(x => x.id === el.dataset.id && !x.del); if (!t) return; ui.picker = null; startFreeWorkout(t.ids.filter(id => EX[id]), t.name, null, t.sets); },
   'tpl-del': el => { const t = (state.templates || []).find(x => x.id === el.dataset.id); if (!t) return; t.del = true; save(); if (ui.picker) openPicker(ui.picker.mode); toastUndo('Vorlage gelöscht.', () => { delete t.del; save(); if (ui.picker && $('#dlg').open) openPicker(ui.picker.mode); }); },
@@ -10422,6 +10625,11 @@ const ACTIONS = {
   'skip-session': el => skipSession(Number(el.dataset.w), Number(el.dataset.d)),
   'unskip-session': el => { const p = state.plan, k = sessionKey(Number(el.dataset.w), Number(el.dataset.d)); if (p && p.skipped) { delete p.skipped[k]; save(); render(); toast('Die Einheit ist wieder offen.'); } },
   'extra-open': el => { if (state.active) { openPicker('add', el.dataset.id || null); return; } closeDialog(); setTimeout(() => openPicker('free', el.dataset.id || null), 0); },
+  'own-open': () => openOwn(),
+  'own-set': el => { const p = ui.own, s = OWN_SETS[Number(el.dataset.v)]; if (!p || !s) return; p.g = s.g.length === p.g.length && s.g.every(x => p.g.includes(x)) ? [] : s.g.slice(); ownBuild(); ownRefresh(); },
+  'own-swap': el => { if (ui.own) ownSwap(Number(el.dataset.x)); },
+  'own-del': el => { if (ui.own) ownDel(Number(el.dataset.x)); },
+  'own-start': () => ownStart(),
   'add-ex': el => { if (state.active) openPicker('add', el.dataset.id || null); },
   'pick-preset': el => openPicker(ui.picker ? ui.picker.mode : 'free', el.dataset.id),
   'pick-go': () => { const p = ui.picker; if (!p || !p.sel.length) return; if (p.mode === 'plan') { const ids = p.sel.slice(), day = p.day; ui.picker = null; closeDialog(); planAdd(day, ids); return; } if (p.mode === 'add') addToWorkout(p.sel); else startFreeWorkout(p.sel, p.preset ? `Extra: ${EXTRA_PRESETS[p.preset].label}` : 'Freies Training'); },
@@ -10511,6 +10719,7 @@ function onChange(e) {
     renderFoodAmount(); return;
   }
   if (el.id === 'pickSess' && el.value) {
+    if (el.value === 'own') { render(); openOwn(); return; }
     if (el.value === 'free') { openPicker('free', null); render(); return; }
     if (el.value.startsWith('again:')) {
       // Schon erledigte Einheit nochmal: als Extra außerhalb des Plans
@@ -10529,6 +10738,12 @@ function onChange(e) {
       return;
     }
     ui.todayPick = el.value; render(); return; // erst anzeigen, Start per Knopf
+  }
+  if (el.dataset.own && ui.own) {
+    const p = ui.own;
+    if (el.dataset.own === 'g') p.g = el.checked ? [...new Set(p.g.concat(el.value))] : p.g.filter(x => x !== el.value);
+    else if (el.dataset.own === 'T') p.T = Number(el.value); else p.home = el.value === 'home';
+    ownBuild(); ownRefresh(); return;
   }
   if (el.id === 'pickMuscle' && ui.picker) { ui.picker.muscle = el.value; openPicker(ui.picker.mode); return; }
   if (el.dataset.pick && ui.picker) {
